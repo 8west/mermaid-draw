@@ -419,16 +419,18 @@ test('dashed rectangles create composite states and dashed lines create concurre
   const childMapping = readMappedDiagram(withChild)!;
   const childScene = childMapping.elements.map((element) => ({ ...element, id: element.id! }));
   const withRegion = childMapping.update(childScene, [...childScene, {
-    id: 'drawn-region', type: 'line', strokeStyle: 'dashed', x: 40, y: 180,
-    points: [[0, 0], [260, 0]] as const,
+    id: 'drawn-region', type: 'line', strokeStyle: 'dashed', x: 240, y: 90,
+    points: [[0, 0], [0, 130]] as const,
   }]);
   assert.match(withRegion, /state Composite1 \{\n\s+State1\n\s+--\n\}/);
   const withRegionMapping = readMappedDiagram(withRegion)!;
   const region = withRegionMapping.elements.find((element) => element.id?.endsWith(':region:0'));
   assert.equal(region?.type, 'line');
+  assert.equal(region?.x, 240, 'the drawn boundary must not drift when its new region is empty');
   const regionScene = withRegionMapping.elements.map((element) => ({ ...element, id: element.id! }));
   const merged = withRegionMapping.update(regionScene, regionScene.filter(({ id }) => id !== region!.id));
   assert.doesNotMatch(merged, /^\s*--$/m);
+  assert.doesNotMatch(merged, /:region:0/);
   assert.ok(readMappedDiagram(merged));
 });
 
@@ -445,6 +447,163 @@ test('a dashed rectangle creates a nested entity relationship subgraph', () => {
   const reopened = readMappedDiagram(updated)!;
   const group = reopened.elements.find((element) => element.id === 'entity:Subgraph1')!;
   assert.deepEqual([group.width, group.height], [300, 180]);
+});
+
+test('State reparenting carries aliases, scoped markers, notes and edge metadata through repeated edits and reset', () => {
+  const { diagram } = fixture('state', 'State reparenting');
+  let source = diagram.source;
+  for (const [x, y, expected] of [[300, 80, 'state:state:/0/Workspace/0/Queued'],
+    [300, 300, 'state:state:/0/Workspace/1/Queued'], [1100, 80, 'state:/0/Queued']] as const) {
+    const mapping = readMappedDiagram(source)!;
+    const before = mapping.elements.map((element) => ({ ...element, id: element.id! }));
+    const queue = before.find(({ id }) => id.endsWith('/Queued'))!;
+    const retry = before.find((element) => element.type === 'arrow' && element.label?.text === 'retry')!;
+    source = mapping.update(before, before.map((element) => element.id === queue.id
+      ? { ...element, x, y, backgroundColor: '#ffc9c9' }
+      : element.id === retry.id ? { ...element, strokeColor: '#e03131', strokeWidth: 4 } : element));
+    const reopened = readMappedDiagram(source)!;
+    const state = reopened.elements.find(({ id }) => id === expected)!;
+    assert.ok(state, source);
+    assert.deepEqual([state.x, state.y, state.backgroundColor], [x, y, '#ffc9c9']);
+    const arrows = reopened.elements.filter((element) => element.type === 'arrow');
+    const loop = arrows.find((element) => element.label?.text === 'retry')!;
+    assert.equal(loop.start?.id, expected);
+    assert.equal(loop.end?.id, expected);
+    assert.deepEqual([loop.strokeColor, loop.strokeWidth], ['#e03131', 4]);
+    const prefix = expected.slice(0, -'Queued'.length);
+    assert.ok(arrows.some((arrow) => arrow.start?.id === `${prefix}start:marker` && arrow.end?.id === expected));
+    assert.ok(arrows.some((arrow) => arrow.start?.id === expected && arrow.end?.id === `${prefix}end:marker`));
+    const note = arrows.find(({ id }) => id?.startsWith('note-connector:'))!;
+    assert.equal(note.start?.id, expected);
+    assert.ok(reopened.elements.some((element) => element.id === note.end?.id && element.x === x && element.y === y + 70),
+      'saved note geometry follows its changing source line and scope');
+    assert.equal(source.match(/state "Queued work" as Queued/g)?.length, 1);
+    assert.match(source, /%% Keep this unrelated comment\./);
+    assert.match(source, /direction LR\n\s+Idle\n/);
+    assert.equal(reopened.update(reopened.elements.map((e) => ({ ...e, id: e.id! })),
+      reopened.elements.map((e) => ({ ...e, id: e.id! }))), source, 'reopening must not trigger another structural edit');
+  }
+  const reset = readMappedDiagram(source)!.resetFormatting();
+  assert.doesNotMatch(reset, /%% graph-/);
+  assert.match(reset, /state "Queued work" as Queued/);
+  assert.match(reset, /Queued --> Queued: retry/);
+  assert.ok(readMappedDiagram(reset));
+});
+
+test('State reparenting rejects stranded transitions and colliding IDs but accepts moving connected selections', () => {
+  const { diagram } = fixture('state', 'State reparenting');
+  const source = diagram.source.replace('        Idle\n', '        Idle --> Peer: stay\n');
+  const mapping = readMappedDiagram(source)!;
+  const before = mapping.elements.map((element) => ({ ...element, id: element.id! }));
+  const idle = before.find(({ id }) => id.endsWith('/Idle'))!;
+  const peer = before.find(({ id }) => id.endsWith('/Peer'))!;
+  assert.throws(() => mapping.update(before, before.map((element) => element.id === idle.id
+    ? { ...element, x: 300, y: 300 } : element)), /Move connected states together/);
+  const moved = mapping.update(before, before.map((element) => element.id === idle.id
+    ? { ...element, x: 300, y: 300 } : element.id === peer.id ? { ...element, x: 470, y: 300 } : element));
+  assert.match(moved, /--\n\s+Listening\n\s+Idle --> Peer: stay/);
+  assert.equal(readMappedDiagram(moved)!.elements.filter(({ id }) => id?.endsWith('/Idle')).length, 1);
+
+  const collision = readMappedDiagram(diagram.source.replace('        Listening\n', '        Idle\n'))!;
+  const scene = collision.elements.map((element) => ({ ...element, id: element.id! }));
+  assert.throws(() => collision.update(scene, scene.map((element) => element.id === idle.id
+    ? { ...element, x: 300, y: 300 } : element)), /distinct source IDs/);
+});
+
+test('new transition formatting and labels stay adjacent to a reparented last statement', () => {
+  const { diagram } = fixture('state', 'State reparenting');
+  const source = diagram.source.replace(/^\s*\[\*\] --> Queued\n|^\s*Queued --> \[\*\]\n|^\s*note right of Queued[^\n]*\n/gm, '')
+    .replace(/^%% graph-layout state:\/0\/(?:start:marker|end:marker|%40note-11)[^\n]*\n/gm, '');
+  const mapping = readMappedDiagram(source)!;
+  const arrow = mapping.elements.find((element) => element.type === 'arrow')!;
+  const before = [...mapping.elements.map((element) => ({ ...element, id: element.id! })),
+    { id: `${arrow.id}:label`, x: 0, y: 0, originalText: 'retry' }];
+  const updated = mapping.update(before, before.map((element) => element.id === 'state:/0/Queued'
+    ? { ...element, x: 300, y: 80 } : element.id === arrow.id ? { ...element, strokeWidth: 4 }
+      : element.id === `${arrow.id}:label` ? { ...element, originalText: 'again' } : element));
+  assert.match(updated, /Queued --> Queued: again\n\s+%% graph-transition-style strokeWidth:4\n\s+--/);
+  assert.equal(readMappedDiagram(updated)!.elements.find((element) => element.type === 'arrow')?.strokeWidth, 4);
+});
+
+test('State creation chooses the drawn region and separators split existing disconnected states without losing descendant metadata', () => {
+  const { mapping } = fixture('state', 'State reparenting');
+  const before = mapping.elements.map((element) => ({ ...element, id: element.id! }));
+  const created = mapping.update(before, [...before, {
+    id: 'drawn-state', type: 'rectangle', x: 300, y: 80, width: 125, height: 48,
+  }]);
+  assert.match(created, /Idle\n\s+State1\n\s+--/);
+  const split = mapping.update(before, [...before, {
+    id: 'drawn-region', type: 'line', strokeStyle: 'dashed', x: 20, y: 280, points: [[0, 0], [600, 0]],
+  }]);
+  assert.match(split, /Idle\n\s+--\n\s+--\n\s+Listening/);
+  assert.match(split, /%% graph-layout state:state:\/0\/Workspace\/2\/Listening 24 300/);
+  const splitMapping = readMappedDiagram(split)!;
+  const splitScene = splitMapping.elements.map((element) => ({ ...element, id: element.id! }));
+  const firstSeparator = splitScene.find(({ id }) => id.endsWith(':region:0'))!;
+  assert.throws(() => splitMapping.update(splitScene, splitScene.map((element) => element.id.endsWith(':region:1')
+    ? { ...element, y: firstSeparator.y - 10 } : element)), /separators in source order/);
+  const nested = readMappedDiagram(created.replace('        State1\n', '        state State1 {\n            state Leaf <<fork>>\n        }\n'))!;
+  const scene = nested.elements.map((element) => ({ ...element, id: element.id! }));
+  const separator = scene.find(({ id }) => id.endsWith(':region:0'))!;
+  const merged = nested.update(scene, scene.filter(({ id }) => id !== separator.id));
+  assert.match(merged, /%% graph-layout state:state:\/0\/Workspace\/0\/Listening 24 300/);
+  assert.ok(readMappedDiagram(merged)!.elements.some(({ id }) => id?.endsWith('/0/State1/0/Leaf')));
+});
+
+test('moving a composite preserves nested concurrency, fork/join/choice declarations, multiline notes and descendant styles', () => {
+  const { diagram } = fixture('state', 'State reparenting');
+  const inner = 'state "Queued work" as Queued\n    state Queued {\n        state Fork <<fork>>\n' +
+    '        Fork --> Fork: wait\n        --\n        state Join <<join>>\n        state Decide <<choice>>\n' +
+    '        Join --> Decide\n        note left of Decide\n            Keep both lines\n            and their attachment\n        end note\n    }';
+  const source = diagram.source.replace('state "Queued work" as Queued', inner)
+    .replace(/%% graph-layout state:\/0\/%40note-11[^\n]*\n/, '') +
+    '%% graph-layout state:state:/0/Queued/0/Fork 760 140\n' +
+    '%% graph-style state:state:/0/Queued/0/Fork fill:#ffc9c9\n' +
+    '%% graph-layout state:/0/Queued:region:0 830 122\n';
+  const mapping = readMappedDiagram(source)!;
+  const before = mapping.elements.map((element) => ({ ...element, id: element.id! }));
+  const queue = before.find(({ id }) => id === 'state:/0/Queued')!;
+  // Enlarge the destination explicitly before the move; do not capture its existing children.
+  const workspace = before.find(({ id }) => id === 'state:/0/Workspace')!;
+  const roomy = before.map((element) => element.id === workspace.id ? { ...element, width: 1400, height: 1000 } : element);
+  const updated = mapping.update(before, roomy.map((element) => element.id === queue.id
+    ? { ...element, x: 300, y: 300 } : element));
+  const reopened = readMappedDiagram(updated)!;
+  assert.ok(reopened.elements.some(({ id }) => id === 'state:state:state:/0/Workspace/1/Queued/0/Fork'));
+  assert.match(updated, /%% graph-style state:state:state:\/0\/Workspace\/1\/Queued\/0\/Fork fill:#ffc9c9/);
+  for (const statement of ['state Fork <<fork>>', 'state Join <<join>>', 'state Decide <<choice>>', 'Join --> Decide',
+    'note left of Decide', 'Keep both lines', 'and their attachment', 'end note']) assert.ok(updated.includes(statement));
+  assert.equal((updated.match(/^\s*--$/gm) ?? []).length, 2);
+  assert.ok(reopened.elements.some((element) => element.id?.endsWith('/0/Fork') && element.x === 330 && element.y === 360));
+  const nestedSeparator = 'state:state:/0/Workspace/1/Queued:region:0';
+  assert.equal(reopened.elements.find(({ id }) => id === nestedSeparator)?.x, 400);
+  const nextScene = reopened.elements.map((element) => ({ ...element, id: element.id! }));
+  const translated = reopened.update(nextScene, nextScene.map((element) => element.id === workspace.id
+    ? { ...element, x: element.x + 100 } : element));
+  assert.equal(readMappedDiagram(translated)!.elements.find(({ id }) => id === nestedSeparator)?.x, 500);
+});
+
+test('splitting a connected pair is rejected and merging regions keeps their scoped start transitions', () => {
+  const { diagram } = fixture('state', 'State reparenting');
+  const source = diagram.source.replace('        Idle\n', '        [*] --> Idle\n')
+    .replace('        Listening\n', '        [*] --> Listening\n        Listening --> Peer: stay\n') +
+    '%% graph-layout state:state:/0/Workspace/0/start:marker 24 64\n' +
+    '%% graph-layout state:state:/0/Workspace/1/start:marker 24 300\n';
+  const mapping = readMappedDiagram(source)!;
+  const before = mapping.elements.map((element) => ({ ...element, id: element.id! }));
+  const separator = before.find(({ id }) => id.endsWith(':region:0'))!;
+  const merged = mapping.update(before, before.filter(({ id }) => id !== separator.id));
+  const arrows = readMappedDiagram(merged)!.elements.filter((element) => element.type === 'arrow');
+  const starts = arrows.filter((arrow) => arrow.start?.id === 'state:state:/0/Workspace/0/start:marker');
+  assert.deepEqual(starts.map((arrow) => arrow.end?.id).sort(),
+    ['state:state:/0/Workspace/0/Idle', 'state:state:/0/Workspace/0/Listening']);
+  assert.equal(merged.match(/%% graph-layout state:state:\/0\/Workspace\/0\/start:marker /g)?.length, 1);
+  assert.doesNotMatch(readMappedDiagram(merged)!.resetFormatting(), /graph-layout .*\/start:marker /);
+  const peer = before.find(({ id }) => id.endsWith('/Peer'))!;
+  const withPeer = before.map((element) => element.id === peer.id ? { ...element, x: 300, y: 360 } : element);
+  assert.throws(() => mapping.update(before, [...withPeer, {
+    id: 'split-pair', type: 'line', strokeStyle: 'dashed', x: 20, y: 355, points: [[0, 0], [600, 0]],
+  }]), /Move connected states together/);
 });
 
 test('C4 elements, boundaries, fields, relationships, layout and native styles round-trip', () => {

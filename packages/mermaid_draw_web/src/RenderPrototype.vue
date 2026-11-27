@@ -56,7 +56,7 @@ let canvasExtrasBaseline = '';
 let editor: Root | undefined;
 let api: ExcalidrawImperativeAPI | undefined;
 let mapped: ReturnType<typeof readMappedDiagram>;
-let mappedBaseline: readonly (Pick<ExcalidrawElement, 'id' | 'x' | 'y' | 'version' | 'versionNonce' | 'strokeColor' | 'backgroundColor' |
+let mappedBaseline: readonly (Pick<ExcalidrawElement, 'id' | 'x' | 'y' | 'width' | 'height' | 'version' | 'versionNonce' | 'strokeColor' | 'backgroundColor' |
   'strokeWidth' | 'strokeStyle' | 'opacity' | 'roughness' | 'fillStyle' | 'roundness'>
   & Partial<Pick<ExcalidrawTextElement, 'fontSize' | 'fontFamily' | 'textAlign' | 'verticalAlign'>>
   & Partial<Pick<ExcalidrawLinearElement, 'startBinding' | 'endBinding' | 'points'>> & { elbowed?: boolean })[] = [];
@@ -91,8 +91,8 @@ function installMappedScene(diagram: NonNullable<typeof mapped>, mounted?: Excal
   mapped = diagram;
   // Excalidraw can mutate the elements passed to updateScene during the next gesture.
   mappedBaseline = scene.map((element) => {
-    const { id, x, y, version, versionNonce, strokeColor, backgroundColor, strokeWidth, strokeStyle, opacity, roughness, fillStyle } = element;
-    return { id, x, y, version, versionNonce, strokeColor, backgroundColor, strokeWidth, strokeStyle, opacity, roughness, fillStyle,
+    const { id, x, y, width, height, version, versionNonce, strokeColor, backgroundColor, strokeWidth, strokeStyle, opacity, roughness, fillStyle } = element;
+    return { id, x, y, width, height, version, versionNonce, strokeColor, backgroundColor, strokeWidth, strokeStyle, opacity, roughness, fillStyle,
       roundness: element.roundness && { ...element.roundness },
       ...(element.type === 'text' && { fontSize: element.fontSize, fontFamily: element.fontFamily,
         textAlign: element.textAlign, verticalAlign: element.verticalAlign }),

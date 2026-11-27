@@ -553,11 +553,13 @@ function graphElements(graph: Graph, positions: Map<string, Point>, sizes: Map<s
         const nextEdge = horizontalFlow
           ? Math.min(owner.y + owner.height - 12, ...next.map(({ y }) => y))
           : Math.min(owner.x + owner.width - 12, ...next.map(({ x }) => x));
-        const across = (previousEdge + nextEdge) / 2;
+        const id = `${scope.key}:region:${index}`;
+        const saved = positions.get(id);
+        const across = saved ? horizontalFlow ? saved.y : saved.x : (previousEdge + nextEdge) / 2;
         elements.push(horizontalFlow
-          ? { id: `${scope.key}:region:${index}`, type: 'line', x: owner.x + 12, y: across,
+          ? { id, type: 'line', x: owner.x + 12, y: across,
             width: owner.width - 24, height: 0, points: [[0, 0], [owner.width - 24, 0]], strokeStyle: 'dashed', ...shape }
-          : { id: `${scope.key}:region:${index}`, type: 'line', x: across, y: owner.y + 42,
+          : { id, type: 'line', x: across, y: owner.y + 42,
             width: 0, height: owner.height - 54, points: [[0, 0], [0, owner.height - 54]], strokeStyle: 'dashed', ...shape });
       }
     }
@@ -617,6 +619,11 @@ export function readGraphDiagram(source: string, lines: string[], header: number
   const state = type === 'state';
   const graph = parseGraph(lines, header, type);
   if (!graph) return;
+  const scopes: Scope[] = [graph.root];
+  for (let index = 0; index < scopes.length; index++) {
+    for (const node of scopes[index].regions.flat()) if (node.child) scopes.push(node.child);
+  }
+  const separatorIds = new Set(scopes.flatMap((scope) => scope.separatorLines.map((_, index) => `${scope.key}:region:${index}`)));
   const positions = new Map<string, Point>();
   const sizes = new Map<string, Pick<Bounds, 'width' | 'height'>>();
   const palette = new Map<string, Paint>();
@@ -653,7 +660,8 @@ export function readGraphDiagram(source: string, lines: string[], header: number
       continue;
     }
     const metadata = lines[line].trim().match(/^%% (graph-layout|graph-size|graph-style) (\S+) (.+)$/);
-    if (!metadata || !graph.nodes.has(metadata[2])) continue;
+    if (!metadata || (!graph.nodes.has(metadata[2]) &&
+      !(state && metadata[1] === 'graph-layout' && separatorIds.has(metadata[2])))) continue;
     const [, directive, id, value] = metadata;
     if (directive === 'graph-layout') {
       const coordinates = value.match(/^(-?\d+) (-?\d+)$/);
@@ -715,6 +723,10 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         if (node.child) {
           for (let line = node.child.start; line <= node.child.end; line++) removed.add(line);
           for (const nested of node.child.regions.flat()) removeNode(nested);
+          for (const [index] of node.child.separatorLines.entries()) {
+            const metadata = formatting.get(`graph-layout ${node.child.key}:region:${index}`);
+            if (metadata !== undefined) removed.add(metadata);
+          }
         }
         for (const directive of ['graph-layout', 'graph-size', 'graph-style']) {
           const line = formatting.get(`${directive} ${node.id}`);
@@ -724,33 +736,144 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         if (native !== undefined) { removed.add(native); removed.add(native + 1); }
       };
       for (const node of graph.nodes.values()) if (base.has(node.id) && !live.has(node.id) && !deleted.has(node)) removeNode(node);
-      const scopes: Scope[] = [graph.root];
-      for (let index = 0; index < scopes.length; index++) {
-        for (const node of scopes[index].regions.flat()) if (node.child) scopes.push(node.child);
-      }
       const deletedSeparators = new Map<Scope, number[]>();
       if (state) for (const scope of scopes) {
         for (const [index, line] of scope.separatorLines.entries()) {
           if (base.has(`${scope.key}:region:${index}`) && !live.has(`${scope.key}:region:${index}`)) {
             removed.add(line);
+            const metadata = formatting.get(`graph-layout ${scope.key}:region:${index}`);
+            if (metadata !== undefined) removed.add(metadata);
             deletedSeparators.set(scope, [...deletedSeparators.get(scope) ?? [], index]);
           }
         }
       }
-      for (const [scope, separators] of deletedSeparators) {
-        for (const node of scope.regions.flat()) {
-          const shift = separators.filter((index) => index < node.region).length;
-          if (!shift) continue;
-          const prefix = `state:${scope.key}/${node.region}/`;
-          const id = node.id.replace(prefix, `state:${scope.key}/${node.region - shift}/`);
-          for (const directive of ['graph-layout', 'graph-size', 'graph-style']) {
-            const line = formatting.get(`${directive} ${node.id}`);
-            if (line !== undefined) output[line] = output[line].replace(node.id, id);
-          }
-          const native = nativeStyles.get(node.id);
-          if (native !== undefined) output[native] = output[native].replace(node.id, id);
+      type Location = { scope: Scope; region: number };
+      const location = new Map<Node, Location>();
+      const separators = new Map<Scope, GraphCanvasElement[]>();
+      const addedSeparators = new Map<Scope, GraphCanvasElement[]>();
+      const initialGeometry = new Map(elements.map((element) => [element.id, element]));
+      const geometry = (node: Node): GraphCanvasElement => {
+        const initial = initialGeometry.get(node.id)!;
+        const current = live.get(node.id);
+        return { id: node.id, x: current?.x ?? initial.x!, y: current?.y ?? initial.y!,
+          width: current?.width ?? initial.width, height: current?.height ?? initial.height };
+      };
+      const indentFor = (scope: Scope) => scope.parent ? `${lineIndent(lines[scope.end])}    ` : '';
+      const contains = (box: GraphCanvasElement, element: GraphCanvasElement) =>
+        box.width !== undefined && box.height !== undefined &&
+        element.x > box.x && element.y > box.y + 38 &&
+        element.x + (element.width ?? 0) < box.x + box.width &&
+        element.y + (element.height ?? 0) < box.y + box.height;
+      const containing = (element: GraphCanvasElement, moving?: Node) => [...graph.nodes.values()].filter((node) => {
+        if (!node.child || deleted.has(node)) return false;
+        for (let owner: Node | undefined = node; owner; owner = owner.scope.parent) if (owner === moving) return false;
+        return contains(geometry(node), element);
+      }).sort((a, b) => b.child!.start - a.child!.start)[0]?.child;
+      const horizontal = (scope: Scope) => scope.direction === 'LR' || scope.direction === 'RL';
+      const coordinate = (scope: Scope, element: GraphCanvasElement) => horizontal(scope) ? element.y : element.x;
+      const regionAt = (scope: Scope, element: GraphCanvasElement, strict = true) => {
+        const start = coordinate(scope, element);
+        const end = start + (horizontal(scope) ? element.height ?? 0 : element.width ?? 0);
+        const boundaries = separators.get(scope) ?? [];
+        if (strict && boundaries.some((line) => start < coordinate(scope, line) && end > coordinate(scope, line))) {
+          throw new Error('Place the whole state inside one concurrent region.');
         }
+        return boundaries.filter((line) => (start + end) / 2 > coordinate(scope, line)).length;
+      };
+      if (state) {
+        for (const scope of scopes) {
+          separators.set(scope, scope.separatorLines.flatMap((_, index) => {
+            const id = `${scope.key}:region:${index}`;
+            return live.has(id) ? [{ ...elements.find((element) => element.id === id), ...live.get(id)! }] : [];
+          }));
+        }
+        for (const element of live.values()) {
+          if (base.has(element.id) || element.type !== 'line' || element.strokeStyle !== 'dashed' || !element.points?.length) continue;
+          const [lastX, lastY] = element.points.at(-1)!;
+          const end = { ...element, x: element.x + lastX, y: element.y + lastY, width: 0, height: 0 };
+          const scope = containing({ ...element, width: 0, height: 0 });
+          if (!scope?.parent || !contains(geometry(scope.parent), end)) {
+            throw new Error('Draw a dashed region separator inside a composite state.');
+          }
+          if (horizontal(scope) ? Math.abs(lastX) < Math.abs(lastY) : Math.abs(lastY) < Math.abs(lastX)) {
+            throw new Error('Draw the separator across the composite, perpendicular to its state flow.');
+          }
+          const existing = separators.get(scope)!;
+          if (existing.some((line) => coordinate(scope, line) >= coordinate(scope, element))) {
+            throw new Error('Add a region after the existing region separators.');
+          }
+          addedSeparators.set(scope, [...addedSeparators.get(scope) ?? [], element]);
+        }
+        for (const [scope, added] of addedSeparators) {
+          added.sort((a, b) => coordinate(scope, a) - coordinate(scope, b));
+          for (const [index, element] of added.entries()) {
+            save('graph-layout', `${scope.key}:new-region:${index}`,
+              `${Math.round(element.x)} ${Math.round(element.y)}`);
+          }
+          separators.get(scope)!.push(...added);
+        }
+        for (const [scope, boundaries] of separators) {
+          if (boundaries.some((line, index) => index > 0 && coordinate(scope, line) <= coordinate(scope, boundaries[index - 1]))) {
+            throw new Error('Keep concurrent region separators in source order.');
+          }
+        }
+        for (const scope of scopes) for (const [index] of scope.separatorLines.entries()) {
+          const id = `${scope.key}:region:${index}`;
+          const previous = base.get(id);
+          const next = live.get(id);
+          if (!previous || !next) continue;
+          if (scope.parent && (next.x !== previous.x || next.y !== previous.y)) {
+            const box = geometry(scope.parent);
+            const start = coordinate(scope, box) + (horizontal(scope) ? 38 : 0);
+            const end = coordinate(scope, box) + (horizontal(scope) ? box.height! : box.width!);
+            if (coordinate(scope, next) <= start || coordinate(scope, next) >= end) {
+              throw new Error('Keep the region separator inside its composite state.');
+            }
+          }
+          let inherited = { x: 0, y: 0 };
+          for (let owner = scope.parent; owner; owner = owner.scope.parent) {
+            const from = base.get(owner.id);
+            const to = live.get(owner.id);
+            if (from && to && (to.x !== from.x || to.y !== from.y)) {
+              inherited = { x: to.x - from.x, y: to.y - from.y };
+              break;
+            }
+          }
+          const dx = next.x !== previous.x ? next.x - previous.x : inherited.x;
+          const dy = next.y !== previous.y ? next.y - previous.y : inherited.y;
+          if (dx || dy) save('graph-layout', id, `${Math.round(previous.x + dx)} ${Math.round(previous.y + dy)}`);
+        }
+        for (const node of graph.nodes.values()) {
+          const previous = base.get(node.id);
+          const next = live.get(node.id);
+          const ownerBefore = node.scope.parent && base.get(node.scope.parent.id);
+          const ownerAfter = node.scope.parent && live.get(node.scope.parent.id);
+          const dx = previous && next ? next.x - previous.x : 0;
+          const dy = previous && next ? next.y - previous.y : 0;
+          const moved = (dx || dy) && (!ownerBefore || !ownerAfter ||
+            dx !== ownerAfter.x - ownerBefore.x || dy !== ownerAfter.y - ownerBefore.y);
+          const scope = moved && node.name !== '[*]' && node.kind !== 'note'
+            ? containing(geometry(node), node) ?? graph.root : node.scope;
+          const boundariesChanged = addedSeparators.has(scope) || scope.separatorLines.some((_, index) => {
+            const id = `${scope.key}:region:${index}`;
+            const a = base.get(id);
+            const b = live.get(id);
+            return a && b && (a.x !== b.x || a.y !== b.y);
+          });
+          const region = node.name !== '[*]' && (moved || boundariesChanged) ? regionAt(scope, geometry(node), node.kind !== 'note')
+            : node.region - (deletedSeparators.get(scope)?.filter((index) => index < node.region).length ?? 0);
+          location.set(node, { scope, region });
+        }
+        for (const edge of graph.edges) if (!edge.write) location.set(edge.to, location.get(edge.from)!);
       }
+      const sameLocation = (a: Location, b: Location) => a.scope === b.scope && a.region === b.region;
+      const regionInsertions = new Map<Scope, Map<number, string[]>>();
+      const insertInRegion = ({ scope, region }: Location, value: string) => {
+        if (!state) { insert(scope.regionEnds[region], value); return; }
+        if (!regionInsertions.has(scope)) regionInsertions.set(scope, new Map());
+        const regions = regionInsertions.get(scope)!;
+        regions.set(region, [...regions.get(region) ?? [], value]);
+      };
 
       for (const node of graph.nodes.values()) {
         if (deleted.has(node)) continue;
@@ -780,7 +903,20 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         for (let owner = node.scope.parent; owner; owner = owner.scope.parent) {
           const from = base.get(owner.id);
           const to = live.get(owner.id);
-          if (from && to) { inherited.x += to.x - from.x; inherited.y += to.y - from.y; }
+          if (from && to) {
+            inherited.x += to.x - from.x;
+            inherited.y += to.y - from.y;
+            if (state && (inherited.x || inherited.y)) break;
+          }
+        }
+        if (state && node.kind === 'note') {
+          const target = graph.edges.find((edge) => !edge.write && edge.to === node)?.from;
+          const from = target && base.get(target.id);
+          const to = target && live.get(target.id);
+          if (from && to) {
+            if (to.x !== from.x) inherited.x = to.x - from.x;
+            if (to.y !== from.y) inherited.y = to.y - from.y;
+          }
         }
         if (Math.round(delta.x) || Math.round(delta.y) || (positions.has(node.id) && (Math.round(inherited.x) || Math.round(inherited.y)))) {
           save('graph-layout', node.id, `${Math.round(next.x + (delta.x ? 0 : inherited.x))} ${Math.round(next.y + (delta.y ? 0 : inherited.y))}`);
@@ -851,10 +987,6 @@ export function readGraphDiagram(source: string, lines: string[], header: number
             else newFormatting.push(text);
           } else if (route) removed.add(route.line);
         }
-        if (newFormatting.length) {
-          const line = edge.line + (saved ? 2 : 1);
-          inserted.set(line, [...newFormatting, ...inserted.get(line) ?? []]);
-        }
         const endpoint = (side: 'startBinding' | 'endBinding', fallback: Node) => {
           const binding = current?.[side];
           const before = previous?.[side];
@@ -880,32 +1012,13 @@ export function readGraphDiagram(source: string, lines: string[], header: number
             from === edge.from ? edge.references![0] : from.reference,
             to === edge.to ? edge.references![1] : to.reference, heads, dashed);
         }
+        if (newFormatting.length) {
+          const line = edge.line + (saved ? 1 : 0);
+          output[line] += `\n${newFormatting.join('\n')}`;
+        }
       }
       const created = new Map<string, { reference: string; scope: Scope; region: number }>();
       const ids = new Set([...graph.nodes.values()].map(({ name }) => name));
-      const containing = (element: GraphCanvasElement) => [...graph.nodes.values()].filter((node) => {
-        const box = live.get(node.id);
-        return node.child && box?.width !== undefined && box.height !== undefined &&
-          element.x > box.x && element.y > box.y + 38 &&
-          element.x + (element.width ?? 0) < box.x + box.width &&
-          element.y + (element.height ?? 0) < box.y + box.height;
-      }).sort((a, b) => b.child!.start - a.child!.start)[0]?.child;
-      const indentFor = (scope: Scope) => scope.parent ? `${lineIndent(lines[scope.end])}    ` : '';
-      if (state) for (const element of live.values()) {
-        if (base.has(element.id) || element.type !== 'line' || element.strokeStyle !== 'dashed' || !element.points?.length) continue;
-        const [lastX, lastY] = element.points.at(-1)!;
-        const end = { x: element.x + lastX, y: element.y + lastY };
-        const owner = [...graph.nodes.values()].filter((node) => {
-          const box = live.get(node.id);
-          if (!node.child || box?.width === undefined || box.height === undefined) return false;
-          const { x, y, width, height } = box;
-          return [element, end].every((point) => point.x > x && point.x < x + width &&
-            point.y > y + 38 && point.y < y + height);
-        }).sort((a, b) => b.child!.start - a.child!.start)[0];
-        if (!owner?.child) throw new Error('Draw a dashed region separator inside a composite state.');
-        const scope = owner.child;
-        insert(scope.regionEnds.at(-1) ?? scope.end, `${indentFor(scope)}--`);
-      }
       if (!state) {
         const newFields = new Map<Node, string[]>();
         const boundText = new Set([...live.values()].flatMap((element) =>
@@ -947,10 +1060,10 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         const reference = `${prefix}${index}`;
         ids.add(reference);
         const scope = containing(element) ?? graph.root;
-        const region = scope.regions.length - 1;
+        const region = state ? regionAt(scope, element) : scope.regions.length - 1;
         created.set(element.id, { reference, scope, region });
         const indent = indentFor(scope);
-        insert(scope.regionEnds[region], type === 'requirement' ? `requirement ${reference} {\n    id: ${reference}\n    text: "New requirement"\n}`
+        insertInRegion({ scope, region }, type === 'requirement' ? `requirement ${reference} {\n    id: ${reference}\n    text: "New requirement"\n}`
           : group ? state ? `${indent}state ${reference} {\n${indent}}`
             : `${indent}subgraph ${reference} ["${reference}"]\n${indent}end`
           : `${indent}${reference}`);
@@ -960,7 +1073,11 @@ export function readGraphDiagram(source: string, lines: string[], header: number
           save('graph-size', id, `${Math.round(element.width)} ${Math.round(element.height)}`);
         }
       }
-      const resolve = (id?: string) => id ? graph.nodes.get(id) ?? created.get(id) : undefined;
+      const resolve = (id?: string) => {
+        const node = id && graph.nodes.get(id);
+        return node && !deleted.has(node) ? { ...state ? location.get(node)! : node, reference: node.reference }
+          : id ? created.get(id) : undefined;
+      };
       for (const element of live.values()) {
         if (element.type !== 'arrow' || base.has(element.id)) continue;
         const from = resolve(element.startBinding?.elementId);
@@ -980,12 +1097,133 @@ export function readGraphDiagram(source: string, lines: string[], header: number
           if (comment) insert(graph.root.end, comment);
           continue;
         }
-        insert(state ? from.scope.regionEnds[from.region] : graph.root.end, state
-          ? `${indent}${from.reference} --> ${to.reference}${value ? `: ${value}` : ''}`
-          : `${from.reference} ${cardinality(element.startArrowhead ?? null, true)}${element.strokeStyle === 'dashed' ? '..' : '--'}${cardinality(element.endArrowhead ?? null, false)} ${to.reference} : "${value || 'relates to'}"`);
+        if (state) insertInRegion(from, `${indent}${from.reference} --> ${to.reference}${value ? `: ${value}` : ''}`);
+        else insert(graph.root.end, `${from.reference} ${cardinality(element.startArrowhead ?? null, true)}${element.strokeStyle === 'dashed' ? '..' : '--'}${cardinality(element.endArrowhead ?? null, false)} ${to.reference} : "${value || 'relates to'}"`);
       }
-      const result = output.flatMap((line, index) => [...inserted.get(index) ?? [], ...removed.has(index) ? [] : [line]]);
-      result.push(...inserted.get(lines.length) ?? []);
+      // Move statement-owned source, not regenerated syntax: aliases, comments and edge metadata travel intact.
+      type Move = { indices: number[]; destination: Location; indent: string };
+      const owners = new Map<number, Move>();
+      const moves: Move[] = [];
+      const relocate = (indices: number[], destination: Location, indent: string) => {
+        const move = { indices, destination, indent };
+        moves.push(move);
+        for (const index of indices) owners.set(index, move);
+      };
+      const originalRegion = (node: Node) => node.region -
+        (deletedSeparators.get(node.scope)?.filter((index) => index < node.region).length ?? 0);
+      if (state) {
+        for (const node of graph.nodes.values()) {
+          if (deleted.has(node) || node.name === '[*]') continue;
+          const destination = location.get(node)!;
+          if (sameLocation(destination, { scope: node.scope, region: originalRegion(node) })) continue;
+          const indices = new Set([...node.declarations, ...node.fields.map(({ line }) => line)]);
+          if (node.child) for (let line = node.child.start; line <= node.child.end; line++) indices.add(line);
+          if (indices.size) relocate([...indices].sort((a, b) => a - b), destination, lineIndent(lines[node.declarations[0]]));
+          else insertInRegion(destination, `${indentFor(destination.scope)}${node.reference}`);
+        }
+        for (const edge of graph.edges) {
+          if (!edge.write || removed.has(edge.line)) continue;
+          const from = location.get(edge.from)!;
+          const to = location.get(edge.to)!;
+          const marker = (node: Node) => node.name === '[*]';
+          const destination = marker(edge.from) ? to : from;
+          if (!marker(edge.from) && !marker(edge.to) && !sameLocation(from, to)) {
+            throw new Error('Move connected states together; transitions cannot cross composite or concurrent regions.');
+          }
+          const oldRegion = originalRegion(edge.from);
+          if (sameLocation(destination, { scope: edge.scope, region: oldRegion })) continue;
+          relocate([edge.line, ...transitionStyles.has(edge.id) ? [edge.line + 1] : [],
+            ...routes.has(edge.id) ? [routes.get(edge.id)!.line] : []], destination, lineIndent(lines[edge.line]));
+        }
+        for (const node of graph.nodes.values()) if (node.name === '[*]') {
+          const stillUsed = graph.edges.some((edge) => {
+            if (removed.has(edge.line) || (edge.from !== node && edge.to !== node)) return false;
+            const other = edge.from === node ? edge.to : edge.from;
+            return sameLocation(location.get(other)!, { scope: node.scope, region: originalRegion(node) });
+          });
+          if (!stillUsed) for (const directive of ['graph-layout', 'graph-size', 'graph-style']) {
+            const line = formatting.get(`${directive} ${node.id}`);
+            if (line !== undefined) removed.add(line);
+          }
+        }
+      }
+      const sourceLines = new Map<number, number>();
+      const remapped = new Map<string, string>();
+      const visiting = new Set<Node>();
+      const stateIdentity = (node: Node): string => {
+        if (remapped.has(node.id)) return remapped.get(node.id)!;
+        if (visiting.has(node)) throw new Error('A composite state cannot contain itself.');
+        visiting.add(node);
+        const target = location.get(node)!;
+        const key = target.scope.parent ? stateIdentity(target.scope.parent) : '';
+        const raw = node.kind === 'note' ? `@note-${sourceLines.get(node.declarations[0])}` :
+          node.name === '[*]' ? node.kind : node.name;
+        const id = `state:${key}/${target.region}/${encodeURIComponent(raw)}${node.name === '[*]' ? ':marker' : ''}`;
+        visiting.delete(node);
+        remapped.set(node.id, id);
+        return id;
+      };
+      if (state) {
+        const identities = new Set<string>();
+        for (const node of graph.nodes.values()) {
+          if (deleted.has(node) || node.kind === 'note') continue;
+          const id = stateIdentity(node);
+          if (identities.has(id)) {
+            if (node.name !== '[*]') throw new Error('States in the same region must have distinct source IDs.');
+            // Merging regions merges their derived markers, not duplicate formatting directives.
+            for (const directive of ['graph-layout', 'graph-size', 'graph-style']) {
+              const line = formatting.get(`${directive} ${node.id}`);
+              if (line !== undefined) removed.add(line);
+            }
+          }
+          identities.add(id);
+        }
+      }
+      const slots = new Map<number, { scope: Scope; region: number; separator: boolean }[]>();
+      if (state) for (const scope of scopes) {
+        const ends = [...scope.separatorLines.filter((line) => !removed.has(line)), scope.end];
+        const count = (separators.get(scope)?.length ?? 0) + 1;
+        for (let region = 0; region < count; region++) {
+          const anchor = ends[Math.min(region, ends.length - 1)];
+          slots.set(anchor, [...slots.get(anchor) ?? [], { scope, region, separator: region >= ends.length }]);
+        }
+      }
+      const emitted: { text: string; origin?: number }[] = [];
+      const emit = (text: string, origin?: number) => emitted.push(...text.split('\n').map((text) => ({ text, origin })));
+      const render = (index: number, owner?: Move) => {
+        if (owners.get(index) !== owner) return;
+        for (const slot of slots.get(index) ?? []) {
+          if (slot.separator) emit(`${indentFor(slot.scope)}--`);
+          for (const move of moves) if (sameLocation(move.destination, slot)) {
+            const start = emitted.length;
+            for (const line of move.indices) render(line, move);
+            for (const line of emitted.slice(start)) if (line.text.startsWith(move.indent)) {
+              line.text = indentFor(slot.scope) + line.text.slice(move.indent.length);
+            }
+          }
+          for (const text of regionInsertions.get(slot.scope)?.get(slot.region) ?? []) emit(text);
+        }
+        for (const text of inserted.get(index) ?? []) emit(text);
+        if (!removed.has(index) && index < output.length) emit(output[index], index);
+      };
+      for (let index = 0; index <= output.length; index++) render(index);
+      emitted.forEach(({ origin }, index) => { if (origin !== undefined && !sourceLines.has(origin)) sourceLines.set(origin, index); });
+      if (state) {
+        for (const node of graph.nodes.values()) if (!deleted.has(node) && node.kind === 'note') stateIdentity(node);
+        for (const scope of scopes) {
+          if (!scope.parent || deleted.has(scope.parent)) continue;
+          let index = 0;
+          for (const [previous, line] of scope.separatorLines.entries()) {
+            if (!removed.has(line)) remapped.set(`${scope.key}:region:${previous}`, `${stateIdentity(scope.parent)}:region:${index++}`);
+          }
+          for (let added = 0; added < (addedSeparators.get(scope)?.length ?? 0); added++) {
+            remapped.set(`${scope.key}:new-region:${added}`, `${stateIdentity(scope.parent)}:region:${index + added}`);
+          }
+        }
+      }
+      const result = emitted.map(({ text }) => state ? text.replace(
+        /^(\s*%% graph-(?:layout|size|style|native-style) )(\S+)/,
+        (_, prefix: string, id: string) => `${prefix}${remapped.get(id) ?? id}`) : text);
       const updated = result.join('\n');
       if (updated !== source && !parseGraph(updated.split('\n'), header, type)) throw new Error('This edit would leave the supported Mermaid syntax.');
       return updated;

@@ -48,3 +48,31 @@ stateDiagram-v2
 ```
 
 Rename or move a state inside Active. Check that transitions stay connected, start/end markers remain in their own regions, and the note still belongs to Active.
+
+## State reparenting
+
+```mermaid
+stateDiagram-v2
+    state Workspace {
+        direction LR
+        Idle
+        --
+        Listening
+    }
+    state "Queued work" as Queued
+    [*] --> Queued
+    Queued --> Queued: retry
+    Queued --> [*]
+    note right of Queued : Keep with queue
+    %% Keep this unrelated comment.
+%% graph-layout state:/0/Workspace 0 0
+%% graph-size state:/0/Workspace 650 420
+%% graph-layout state:state:/0/Workspace/0/Idle 24 56
+%% graph-layout state:state:/0/Workspace/1/Listening 24 300
+%% graph-layout state:/0/Queued 730 80
+%% graph-layout state:/0/start:marker 730 10
+%% graph-layout state:/0/end:marker 730 220
+%% graph-layout state:/0/%40note-11 730 150
+```
+
+Move Queued fully inside Workspace's upper region, then its lower region, then outside again. Its source ID, alias, self-transition, start/end transitions, and attached note must follow it. Change its label/colors and transition stroke, download, reopen, and reset styles: reparenting and text edits must remain. Transitions between ordinary states require both endpoints in the same region; move connected states together. Dashed separators split the last region, perpendicular to its flow. A separator that would split a connected pair is rejected.
