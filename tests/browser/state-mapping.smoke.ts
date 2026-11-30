@@ -77,6 +77,20 @@ test('State repeated reparenting, labels and strokes survive download, reopen an
     await drag(source, 0, 220);
     source = example(await sourceValue());
     assert.ok(readMappedDiagram(source)!.elements.some(({ id }) => id === 'state:state:/0/Workspace/1/Queued'), source);
+    let currentMapping = readMappedDiagram(source)!;
+    let currentQueue = currentMapping.elements.find(({ id }) => id.endsWith('/Queued'))!;
+    let workspace = currentMapping.elements.find(({ id }) => id === 'state:/0/Workspace')!;
+    offset = await offsetFor(source);
+    const partialX = workspace.x + workspace.width! - currentQueue.width! / 2;
+    await drag(source, partialX - currentQueue.x, 0);
+    source = example(await sourceValue());
+    assert.ok(readMappedDiagram(source)!.elements.some(({ id }) => id === 'state:state:/0/Workspace/1/Queued'), source);
+    currentMapping = readMappedDiagram(source)!;
+    currentQueue = currentMapping.elements.find(({ id }) => id.endsWith('/Queued'))!;
+    offset = await offsetFor(source);
+    await drag(source, 300 - currentQueue.x, 0);
+    source = example(await sourceValue());
+    assert.ok(readMappedDiagram(source)!.elements.some(({ id }) => id === 'state:state:/0/Workspace/1/Queued'), source);
     const pending = page.waitForEvent('download');
     await download.click();
     const exported = readFileSync((await (await pending).path())!, 'utf8');
@@ -169,6 +183,152 @@ test('State canvas creates a composite and chooses the drawn side of a new concu
     const reset = await page.getByRole('textbox', { name: 'Document source' }).inputValue();
     assert.match(reset, /state Composite1 \{\n\s+State1\n\s+--\n\s+State2\n\s*\}/);
     assert.doesNotMatch(reset, /%% graph-/);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('empty concurrent regions stay editable after reset and download/reopen', { timeout: 30_000 }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
+    page.setDefaultTimeout(4000);
+    await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    const open = page.getByLabel('Open Markdown or Mermaid file');
+    const sourceTab = page.getByRole('tab', { name: 'SOURCE', exact: true });
+    const canvas = page.getByRole('tabpanel').locator('.excalidraw');
+    for (const direction of ['LR', 'TB'] as const) {
+      const source = `stateDiagram-v2\n    state Outer {\n        direction ${direction}\n        --\n        --\n        Populated\n        --\n        --\n    }\n` +
+        '%% graph-layout state:/0/Outer:region:0 10 900\n%% graph-layout state:/0/Outer:region:1 10 700\n' +
+        '%% graph-layout state:/0/Outer:region:2 10 500\n%% graph-layout state:/0/Outer:region:3 10 300\n' +
+        '%% graph-size state:/0/Outer 300 1000\n';
+      await open.setInputFiles({ name: `empty-${direction}.mermaid`, mimeType: 'text/plain', buffer: Buffer.from(source) });
+      await page.getByRole('tab', { name: 'Diagram 1', exact: true }).click();
+      const download = page.getByRole('button', { name: 'Download', exact: true }).and(page.locator(':enabled'));
+      await download.waitFor();
+      await page.getByRole('button', { name: 'Reset styles' }).click();
+      await sourceTab.click();
+      const reset = await page.getByRole('textbox', { name: 'Document source' }).inputValue();
+      assert.doesNotMatch(reset, /%% graph-/);
+      await page.getByRole('tab', { name: 'Diagram 1', exact: true }).click();
+      const mapping = readMappedDiagram(reset)!;
+      const state = mapping.elements.find(({ id }) => id === 'state:state:/0/Outer/2/Populated')!;
+      const boxes = mapping.elements.filter(({ type }) => type === 'rectangle' || type === 'ellipse');
+      const bounds = await canvas.boundingBox();
+      assert.ok(bounds);
+      const offsetX = bounds.x + bounds.width / 2 -
+        (Math.min(...boxes.map(({ x }) => x)) + Math.max(...boxes.map(({ x, width }) => x + width!))) / 2;
+      const offsetY = bounds.y + bounds.height / 2 -
+        (Math.min(...boxes.map(({ y }) => y)) + Math.max(...boxes.map(({ y, height }) => y + height!))) / 2;
+      const x = offsetX + state.x + state.width! / 2;
+      const y = offsetY + state.y + state.height! / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + (direction === 'LR' ? 10 : 0), y + (direction === 'TB' ? 10 : 0), { steps: 4 });
+      await page.mouse.up();
+      await download.waitFor();
+      await sourceTab.click();
+      const edited = await page.getByRole('textbox', { name: 'Document source' }).inputValue();
+      assert.match(edited, /%% graph-layout state:state:\/0\/Outer\/2\/Populated/);
+      assert.doesNotMatch(edited, /canvas-error|The edit was not written/);
+      const pending = page.waitForEvent('download');
+      await download.click();
+      const exported = readFileSync((await (await pending).path())!, 'utf8');
+      await open.setInputFiles({ name: `reopened-${direction}.mermaid`, mimeType: 'text/plain', buffer: Buffer.from(exported) });
+      await page.getByRole('tab', { name: 'Diagram 1', exact: true }).click();
+      await download.waitFor();
+      const reopened = readMappedDiagram(exported)!;
+      const reopenedState = reopened.elements.find(({ id }) => id === 'state:state:/0/Outer/2/Populated')!;
+      const reopenedBoxes = reopened.elements.filter(({ type }) => type === 'rectangle' || type === 'ellipse');
+      const reopenedBounds = await canvas.boundingBox();
+      assert.ok(reopenedBounds);
+      const reopenedX = reopenedBounds.x + reopenedBounds.width / 2 -
+        (Math.min(...reopenedBoxes.map(({ x }) => x)) + Math.max(...reopenedBoxes.map(({ x, width }) => x + width!))) / 2;
+      const reopenedY = reopenedBounds.y + reopenedBounds.height / 2 -
+        (Math.min(...reopenedBoxes.map(({ y }) => y)) + Math.max(...reopenedBoxes.map(({ y, height }) => y + height!))) / 2;
+      const reopenedCenterX = reopenedX + reopenedState.x + reopenedState.width! / 2;
+      const reopenedCenterY = reopenedY + reopenedState.y + reopenedState.height! / 2;
+      await page.mouse.move(reopenedCenterX, reopenedCenterY);
+      await page.mouse.down();
+      await page.mouse.move(reopenedCenterX + 10, reopenedCenterY + (direction === 'TB' ? 10 : 0), { steps: 4 });
+      await page.mouse.up();
+      await download.waitFor();
+      await sourceTab.click();
+      const editedAfterReopen = await page.getByRole('textbox', { name: 'Document source' }).inputValue();
+      assert.match(editedAfterReopen, /%% graph-layout state:state:\/0\/Outer\/2\/Populated/);
+      assert.doesNotMatch(editedAfterReopen, /canvas-error|The edit was not written/);
+      const scene = reopened.elements.map((element) => ({ ...element, id: element.id! }));
+      const movedAgain = reopened.update(scene, scene.map((element) => element.id === 'state:state:/0/Outer/2/Populated'
+        ? { ...element, backgroundColor: '#ffc9c9' } : element));
+      assert.match(movedAgain, /graph-style state:state:\/0\/Outer\/2\/Populated fill:#ffc9c9/);
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('bent State routes follow self and connected selections during reparent and reopen', { timeout: 25_000 }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } });
+    page.setDefaultTimeout(4000);
+    await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    const source = [
+      'stateDiagram-v2',
+      '    state Parent {',
+      '        direction LR',
+      '        Idle',
+      '    }',
+      '    A --> A: loop',
+      '    %% graph-route [[825,120],[850,120]]',
+      '    A --> B: pair',
+      '    %% graph-route [[825,220],[850,220]]',
+      '%% graph-size state:/0/Parent 600 400',
+      '%% graph-layout state:/0/A 700 100',
+      '%% graph-layout state:/0/B 850 100',
+    ].join('\n');
+    const open = page.getByLabel('Open Markdown or Mermaid file');
+    await open.setInputFiles({ name: 'bent-state.mermaid', mimeType: 'text/plain', buffer: Buffer.from(source) });
+    const tab = page.getByRole('tab', { name: 'Diagram 1', exact: true });
+    const canvas = page.getByRole('tabpanel').locator('.excalidraw');
+    const download = page.getByRole('button', { name: 'Download', exact: true }).and(page.locator(':enabled'));
+    await tab.click();
+    await download.waitFor();
+    const mapping = readMappedDiagram(source)!;
+    const elements = mapping.elements;
+    const bounds = await canvas.boundingBox();
+    assert.ok(bounds);
+    const boxes = elements.filter(({ type }) => type === 'rectangle' || type === 'ellipse');
+    const offsetX = bounds.x + bounds.width / 2 -
+      (Math.min(...boxes.map(({ x }) => x)) + Math.max(...boxes.map(({ x, width }) => x + width!))) / 2;
+    const offsetY = bounds.y + bounds.height / 2 -
+      (Math.min(...boxes.map(({ y }) => y)) + Math.max(...boxes.map(({ y, height }) => y + height!))) / 2;
+    const a = elements.find(({ id }) => id === 'state:/0/A')!;
+    const b = elements.find(({ id }) => id === 'state:/0/B')!;
+    await page.keyboard.down('Shift');
+    await page.mouse.click(offsetX + a.x + a.width! / 2, offsetY + a.y + a.height! / 2);
+    await page.mouse.click(offsetX + b.x + b.width! / 2, offsetY + b.y + b.height! / 2);
+    await page.keyboard.up('Shift');
+    const x = offsetX + a.x + a.width! / 2;
+    const y = offsetY + a.y + a.height! / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 600, y, { steps: 12 });
+    await page.mouse.up();
+    await download.waitFor();
+    const pending = page.waitForEvent('download');
+    await download.click();
+    const exported = readFileSync((await (await pending).path())!, 'utf8');
+    assert.match(exported, /%% graph-route \[\[225,120\],\[250,120\]\]/);
+    assert.match(exported, /%% graph-route \[\[225,220\],\[250,220\]\]/);
+    const reopened = readMappedDiagram(exported)!;
+    for (const arrow of reopened.elements.filter((element) => element.type === 'arrow')) {
+      assert.equal(arrow.points!.slice(1, -1).length, 2);
+      assert.equal(arrow.points![1][0] + arrow.x, 225);
+      assert.equal(arrow.points![1][1] + arrow.y, arrow.label?.text === 'loop' ? 120 : 220);
+      assert.ok(arrow.start?.id.includes('/Parent/0/'));
+      assert.ok(arrow.end?.id.includes('/Parent/0/'));
+    }
   } finally {
     await browser.close();
   }

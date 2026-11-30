@@ -490,6 +490,79 @@ test('State reparenting carries aliases, scoped markers, notes and edge metadata
   assert.ok(readMappedDiagram(reset));
 });
 
+test('reset preserves editable ordering for empty concurrent regions in horizontal and vertical scopes', () => {
+  for (const direction of ['LR', 'TB'] as const) {
+    const source = `stateDiagram-v2\n    state Outer {\n        direction ${direction}\n        --\n        --\n        Populated\n        --\n        --\n    }\n`;
+    const reset = readMappedDiagram(`${source}%% graph-layout state:/0/Outer:region:0 0 900\n%% graph-layout state:/0/Outer:region:1 0 700\n`)!;
+    const clean = reset.resetFormatting();
+    assert.doesNotMatch(clean, /graph-layout/);
+    const reopened = readMappedDiagram(clean)!;
+    const boundaries = reopened.elements.filter(({ id }) => id?.includes(':region:'));
+    const across = boundaries.map(({ x, y }) => direction === 'LR' ? y : x);
+    assert.deepEqual(across, [...across].sort((a, b) => a - b));
+    assert.equal(new Set(across).size, 4, 'empty regions need distinct ordered boundaries');
+    const scene = reopened.elements.map((element) => ({ ...element, id: element.id! }));
+    assert.equal(reopened.update(scene, scene), clean, 'a reopened layout remains editable after reset');
+    const edited = reopened.update(scene, scene.map((element) => element.id === 'state:state:/0/Outer/2/Populated'
+      ? { ...element, backgroundColor: '#ffc9c9' } : element));
+    assert.ok(readMappedDiagram(edited));
+    assert.ok(readMappedDiagram(edited)!.elements.some(({ id }) => id === 'state:state:/0/Outer/2/Populated'));
+  }
+});
+
+test('bent self and connected transitions translate with reparented states and reopen at the moved coordinates', () => {
+  const source = [
+    'stateDiagram-v2',
+    '    state Parent {',
+    '        direction LR',
+    '        Idle',
+    '    }',
+    '    A --> A: loop',
+    '    %% graph-route [[825,120],[850,120]]',
+    '    A --> B: pair',
+    '    %% graph-route [[825,220],[850,220]]',
+    '%% graph-size state:/0/Parent 600 400',
+    '%% graph-layout state:/0/A 700 100',
+    '%% graph-layout state:/0/B 850 100',
+  ].join('\n');
+  const mapping = readMappedDiagram(source)!;
+  const before = mapping.elements.map((element) => ({ ...element, id: element.id! }));
+  const originalBends = new Map(before.filter((element) => element.type === 'arrow').map((element) =>
+    [element.label?.text ?? '', element.points!.slice(1, -1).map(([x, y]) => [x + element.x, y + element.y])]));
+  const moved = mapping.update(before, before.map((element) =>
+    element.id === 'state:/0/A' ? { ...element, x: 100, y: 100 }
+      : element.id === 'state:/0/B' ? { ...element, x: 250, y: 100 } : element));
+  assert.match(moved, /%% graph-route \[\[225,120\],\[250,120\]\]/);
+  assert.match(moved, /%% graph-route \[\[225,220\],\[250,220\]\]/);
+  const reopened = readMappedDiagram(moved)!;
+  for (const edge of reopened.elements.filter((element) => element.type === 'arrow')) {
+    const bends = edge.points!.slice(1, -1).map(([x, y]) => [x + edge.x, y + edge.y]);
+    assert.deepEqual(bends, originalBends.get(edge.label?.text ?? '')!.map(([x, y]) => [x - 600, y]));
+  }
+  assert.match(moved, /A --> A: loop/);
+  assert.match(moved, /A --> B: pair/);
+});
+
+test('a partially overlapping state stays in its current composite while a fully outside drop moves to root', () => {
+  const { diagram } = fixture('state', 'State reparenting');
+  const mapping = readMappedDiagram(diagram.source)!;
+  const before = mapping.elements.map((element) => ({ ...element, id: element.id! }));
+  const queue = before.find(({ id }) => id === 'state:/0/Queued')!;
+  const inside = mapping.update(before, before.map((element) => element.id === queue.id
+    ? { ...element, x: 300, y: 80 } : element));
+  const nested = readMappedDiagram(inside)!;
+  const nestedScene = nested.elements.map((element) => ({ ...element, id: element.id! }));
+  const nestedQueue = nestedScene.find(({ id }) => id.endsWith('/Queued'))!;
+  const nestedOwner = nestedScene.find(({ id }) => id === 'state:/0/Workspace')!;
+  const partialX = nestedOwner.x + nestedOwner.width! - nestedQueue.width! / 2;
+  const partiallyOverlapping = nested.update(nestedScene, nestedScene.map((element) => element.id === nestedQueue.id
+    ? { ...element, x: partialX, y: nestedQueue.y } : element));
+  assert.ok(readMappedDiagram(partiallyOverlapping)!.elements.some(({ id }) => id === 'state:state:/0/Workspace/0/Queued'));
+  const outside = nested.update(nestedScene, nestedScene.map((element) => element.id === nestedQueue.id
+    ? { ...element, x: nestedOwner.x + nestedOwner.width! + 1, y: nestedQueue.y } : element));
+  assert.ok(readMappedDiagram(outside)!.elements.some(({ id }) => id === 'state:/0/Queued'));
+});
+
 test('State reparenting rejects stranded transitions and colliding IDs but accepts moving connected selections', () => {
   const { diagram } = fixture('state', 'State reparenting');
   const source = diagram.source.replace('        Idle\n', '        Idle --> Peer: stay\n');
