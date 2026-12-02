@@ -34,7 +34,7 @@ Web pages use the latest stable Vue and run entirely in the browser, with no bac
 
 ## Current editable scope
 
-- Mermaid flowcharts are currently the only diagram type editable on the canvas. Other diagram types are read-only and preserved.
+- Flowcharts and subsets of sequence, class, state, entity relationship, requirement, and C4 diagrams are editable. See the [supported diagrams](../../README.md#supported-documents-and-diagrams) for current limits.
 - Candidate types and their value and Excalidraw fit are assessed in the [diagram type support plan](./diagram-type-support-plan.md).
 
 ## Future features

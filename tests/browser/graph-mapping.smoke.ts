@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { readFileSync } from 'node:fs';
-import { openDocument } from '../../packages/mermaid_draw_core/src/diagramDocument.ts';
+import { openDocument, resetDiagramFormatting } from '../../packages/mermaid_draw_core/src/diagramDocument.ts';
 import { readMappedDiagram } from '../../packages/mermaid_draw_core/src/mappedDiagram.ts';
 import { exampleNamed, examplePath } from '../diagrams/examples.ts';
 
@@ -42,6 +42,74 @@ test('state and entity relationship examples open and accept new diagram nodes',
       await page.locator('button:not(:disabled)').and(reset).waitFor({ timeout: 3000 });
       await page.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('ER entity membership survives download, reopen, reset and the reverse drag', { timeout: 30_000 }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } });
+    page.setDefaultTimeout(4000);
+    await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    const path = examplePath('entity-relationship');
+    const original = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+    const feature = 'Attributes and subgraphs';
+    const example = (value: string) => exampleNamed(openDocument(path, value), feature).source;
+    const initial = example(original);
+    const open = page.getByLabel('Open Markdown or Mermaid file');
+    const tab = page.getByRole('tab', { name: feature, exact: true });
+    const download = page.getByRole('button', { name: 'Download', exact: true }).and(page.locator(':enabled'));
+    const exportDocument = async () => {
+      const pending = page.waitForEvent('download');
+      await download.click();
+      return readFileSync((await (await pending).path())!, 'utf8').replace(/\r\n/g, '\n');
+    };
+    const view = async (source: string) => {
+      const bounds = await page.getByRole('tabpanel').locator('.excalidraw').boundingBox();
+      assert.ok(bounds);
+      const boxes = readMappedDiagram(source)!.elements.filter(({ type }) => type === 'rectangle');
+      const ox = bounds.x + bounds.width / 2 -
+        (Math.min(...boxes.map(({ x }) => x)) + Math.max(...boxes.map(({ x, width }) => x + width!))) / 2;
+      const oy = bounds.y + bounds.height / 2 -
+        (Math.min(...boxes.map(({ y }) => y)) + Math.max(...boxes.map(({ y, height }) => y + height!))) / 2;
+      const box = (name: string) => boxes.find(({ id }) => id === `entity:${name}`)!;
+      return { ox, oy, customer: box('CUSTOMER'), orders: box('ORDERS'), sales: box('SALES') };
+    };
+    const drag = async (x: number, y: number, dx: number, dy: number) => {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + dx, y + dy, { steps: 12 });
+      await page.mouse.up();
+      await download.waitFor();
+    };
+    await open.setInputFiles(path);
+    await tab.click();
+    await download.waitFor();
+    const { ox, oy, customer, orders } = await view(initial);
+    await page.mouse.click(ox + orders.x + orders.width! / 2, oy + orders.y + orders.height!);
+    await drag(ox + orders.x + orders.width! + 4, oy + orders.y + orders.height! + 4, 240, 150);
+    await drag(ox + customer.x + customer.width! / 2, oy + customer.y,
+      orders.x + 24 - customer.x, orders.y + 175 - customer.y);
+    const exported = await exportDocument();
+    const persisted = example(exported);
+    const block = initial.match(/^        CUSTOMER\[.*?\n        \}\n/ms)![0];
+    const nested = initial.replace(block, '').replace('        end\n', block.replace(/^ +/gm, '    $&') + '        end\n');
+    assert.equal(resetDiagramFormatting(persisted, initial), nested);
+    assert.equal(exported, original.replace(initial, persisted), 'only the edited Mermaid block changes');
+
+    await open.setInputFiles({ name: 'reopened-er.md', mimeType: 'text/markdown', buffer: Buffer.from(exported) });
+    await page.getByRole('heading', { name: 'reopened-er.md', exact: true }).waitFor();
+    await tab.click();
+    await page.getByRole('button', { name: 'Reset styles' }).click();
+    const reset = example(await exportDocument());
+    assert.equal(reset, nested);
+    const resetView = await view(reset);
+    await drag(resetView.ox + resetView.customer.x + resetView.customer.width! / 2, resetView.oy + resetView.customer.y,
+      resetView.sales.x + 12 - resetView.customer.x, resetView.sales.y + 44 - resetView.customer.y);
+    const returned = example(await exportDocument());
+    assert.equal(resetDiagramFormatting(returned, initial), initial.replace(block, '').replace('    end\n    ORDER }o', block + '    end\n    ORDER }o'));
   } finally {
     await browser.close();
   }

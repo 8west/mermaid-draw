@@ -387,6 +387,37 @@ test('entity relationship edits preserve keys, subgraphs, cardinalities, and rel
   assert.ok(readMappedDiagram(updated));
 });
 
+test('moving an implicit entity to a sibling subgraph preserves its peer and the scoped connector', () => {
+  const { mapping, scene, diagram } = fixture('entity-relationship', 'Entities declared by a relationship');
+  const support = scene.find(({ id }) => id === 'entity:SUPPORT')!;
+  const buyer = 'entity:Buyer%20account';
+  const moved = mapping.update(scene, scene.map((element) => element.id === buyer
+    ? { ...element, x: support.x + 24, y: support.y + 160 } : element));
+  assert.match(moved, /subgraph SALES \[Sales\]\n        CHANNEL\n    end/);
+  assert.match(moved, /subgraph SUPPORT \[Support\]\n        AGENT\n        "Buyer account"\n    end/);
+  assert.match(moved, /^    "Buyer account" \}o\.\.\|\| CHANNEL : "uses"\n    %% graph-transition-style strokeWidth:4\n    %% graph-route \[\[200,130\]\]$/m);
+  const reopened = readMappedDiagram(moved)!;
+  const link = reopened.elements.find((element) => element.type === 'arrow')!;
+  assert.deepEqual([link.start?.id, link.end?.id, link.strokeWidth, link.strokeStyle], [buyer, 'entity:CHANNEL', 4, 'dashed']);
+  const reset = resetDiagramFormatting(moved, diagram.source);
+  assert.equal(reset, moved.split('\n').filter((line) => !line.trimStart().startsWith('%% graph-')).join('\n'));
+});
+
+test('moving an entity to root carries its complete attribute block but not neighboring statements', () => {
+  const { diagram } = fixture('entity-relationship', 'Attributes and subgraphs');
+  const source = diagram.source.replace('            string? email', '            %% Optional contact details\n\n            string? email');
+  const mapping = readMappedDiagram(source)!;
+  const scene = sceneOf(mapping);
+  const sales = mapping.elements.find(({ id }) => id === 'entity:SALES')!;
+  const move = (x: number) => mapping.update(scene, scene.map((element) => element.id === 'entity:CUSTOMER' ? { ...element, x } : element));
+  const right = sales.x + sales.width!;
+  assert.equal(resetDiagramFormatting(move(right - 10), source), source, 'partial overlap retains membership');
+  const block = source.match(/^        CUSTOMER\[.*?\n        \}\n/ms)![0];
+  const expected = source.replace(block, '').replace('        CUSTOMER ||--o{ ORDER : places\n', '')
+    + block.replace(/^    /gm, '') + '    CUSTOMER ||--o{ ORDER : places\n';
+  assert.equal(resetDiagramFormatting(move(right + 10), source), expected);
+});
+
 test('adding a transition in a concurrent region writes it before that region closes', () => {
   const { mapping, scene } = fixture('state', 'Concurrent regions');
   const idle = mapping.elements.find((element) => 'label' in element && element.label?.text === 'Idle')!;
@@ -447,6 +478,14 @@ test('a dashed rectangle creates a nested entity relationship subgraph', () => {
   const reopened = readMappedDiagram(updated)!;
   const group = reopened.elements.find((element) => element.id === 'entity:Subgraph1')!;
   assert.deepEqual([group.width, group.height], [300, 180]);
+  const scene = sceneOf(reopened);
+  const nested = reopened.update(scene, [...scene, {
+    id: 'drawn-inner', type: 'rectangle', strokeStyle: 'dashed', x: 280, y: 70, width: 210, height: 124,
+  }]);
+  const groups = readMappedDiagram(nested)!;
+  const boxes = sceneOf(groups);
+  const moved = groups.update(boxes, boxes.map((element) => element.id === 'entity:CUSTOMER' ? { ...element, x: 300, y: 120 } : element));
+  assert.match(moved, /subgraph Subgraph1 \["Subgraph1"\]\n    subgraph Subgraph2 \["Subgraph2"\]\n        CUSTOMER\n    end\nend/);
 });
 
 test('State reparenting carries aliases, scoped markers, notes and edge metadata through repeated edits and reset', () => {

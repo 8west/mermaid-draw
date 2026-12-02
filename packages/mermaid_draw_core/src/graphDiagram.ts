@@ -158,7 +158,10 @@ function parseGraph(lines: string[], header: number, type: GraphType): Graph | u
       else if (body) note.fields.push(slot(body, (value) => value));
       continue;
     }
-    if (!body) continue;
+    if (!body) {
+      if (fieldOwner && type === 'entity') fieldOwner.declarations.push(line);
+      continue;
+    }
     if (fieldOwner) {
       if (body === '}') {
         fieldOwner.declarations.push(line);
@@ -292,7 +295,8 @@ function parseGraph(lines: string[], header: number, type: GraphType): Graph | u
           `${indent}${from} ${markers[0] === heads[0] ? left : cardinality(markers[0], true)}` +
           `${isDashed === dashed ? link.match(/\w/) ? ` ${link} ` : link : isDashed ? '..' : '--'}` +
           `${markers[1] === heads[1] ? right : cardinality(markers[1], false)} ${to} : "${value}"${suffix}`;
-        const bind = (from: Node, to: Node): Edge => ({ id: `relationship:${line}`, line, from, to, scope: from.scope, references: [a, b],
+        const relationshipScope = scope;
+        const bind = (from: Node, to: Node): Edge => ({ id: `relationship:${line}`, line, from, to, scope: relationshipScope, references: [a, b],
           cardinalities: heads.map(cardinalityLabel) as [string, string],
           heads, dashed, write, label: { line, text: unquote(label), write: (value) => write(value, a, b, heads, dashed) } });
         pendingEdges.push({ from: a, to: b, bind });
@@ -782,6 +786,12 @@ export function readGraphDiagram(source: string, lines: string[], header: number
           width: current?.width ?? initial.width, height: current?.height ?? initial.height };
       };
       const indentFor = (scope: Scope) => scope.parent ? `${lineIndent(lines[scope.end])}    ` : '';
+      const membershipIndent = (scope: Scope) => {
+        if (type === 'entity') for (let i = scope.start + 1; i < scope.end; i++) {
+          if (statement(lines[i])[0].trim()) return lineIndent(lines[i]);
+        }
+        return indentFor(scope);
+      };
       const contains = (box: GraphCanvasElement, element: GraphCanvasElement) =>
         box.width !== undefined && box.height !== undefined &&
         element.x > box.x && element.y > box.y + 38 &&
@@ -870,20 +880,29 @@ export function readGraphDiagram(source: string, lines: string[], header: number
           const dy = next.y !== previous.y ? next.y - previous.y : inherited.y;
           if (dx || dy) save('graph-layout', id, `${Math.round(previous.x + dx)} ${Math.round(previous.y + dy)}`);
         }
+      }
+      if (state || type === 'entity') {
         for (const node of graph.nodes.values()) {
+          if (!state && (node.child || deleted.has(node))) continue;
           const previous = base.get(node.id);
           const next = live.get(node.id);
-          const ownerBefore = node.scope.parent && base.get(node.scope.parent.id);
-          const ownerAfter = node.scope.parent && live.get(node.scope.parent.id);
           const dx = previous && next ? next.x - previous.x : 0;
           const dy = previous && next ? next.y - previous.y : 0;
-          const moved = (dx || dy) && (!ownerBefore || !ownerAfter ||
-            dx !== ownerAfter.x - ownerBefore.x || dy !== ownerAfter.y - ownerBefore.y);
-          // Determine target scope for reparenting: moved states may enter a new composite/region.
-          // If not moved, retain the original scope adjusted for deleted separators.
-          const targetScope = moved && node.name !== '[*]' && node.kind !== 'note'
+          let moved = Boolean(dx || dy);
+          for (let owner = node.scope.parent; owner && moved; owner = owner.scope.parent) {
+            const from = base.get(owner.id);
+            const to = live.get(owner.id);
+            if (from && to && dx === to.x - from.x && dy === to.y - from.y) moved = false;
+            if (state) break;
+          }
+          if (!state && !moved) continue;
+          const targetScope = moved && (!state || node.name !== '[*]') && node.kind !== 'note'
             ? containing(geometry(node), node) ?? (node.scope.parent &&
               overlaps(geometry(node.scope.parent), geometry(node)) ? node.scope : graph.root) : node.scope;
+          if (!state) {
+            if (targetScope !== node.scope) location.set(node, { scope: targetScope, region: 0 });
+            continue;
+          }
           const boundariesChanged = addedSeparators.has(targetScope) || targetScope.separatorLines.some((_, index) => {
             const id = `${targetScope.key}:region:${index}`;
             const a = base.get(id);
@@ -904,6 +923,12 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         const regions = regionInsertions.get(scope)!;
         regions.set(region, [...regions.get(region) ?? [], value]);
       };
+      const declaredEntities = new Set<Node>();
+      const declareEntity = (node: Node, scope: Scope, text = node.reference) => {
+        if (declaredEntities.has(node)) return;
+        insert(scope.end, `${membershipIndent(scope)}${text}`);
+        declaredEntities.add(node);
+      };
 
       for (const node of graph.nodes.values()) {
         if (deleted.has(node)) continue;
@@ -916,7 +941,9 @@ export function readGraphDiagram(source: string, lines: string[], header: number
           if (node.label) output[node.label.line] = node.label.write(label);
           else if (node.insertLabel || node.kind === 'box') {
             const write = node.insertLabel ?? ((value) => state ? `state "${value}" as ${node.reference}` : `${node.reference}["${value}"]`);
-            insert(node.firstLine, `${lineIndent(lines[node.firstLine])}${write(label)}`);
+            const target = type === 'entity' && location.get(node);
+            if (target) declareEntity(node, target.scope, write(label));
+            else insert(node.firstLine, `${lineIndent(lines[node.firstLine])}${write(label)}`);
           }
         }
         for (const field of node.fields) {
@@ -982,8 +1009,11 @@ export function readGraphDiagram(source: string, lines: string[], header: number
           removed.add(edge.line);
           if (transitionStyles.has(edge.id)) removed.add(edge.line + 1);
           if (route) removed.add(route.line);
-          if (!edge.from.declarations.length && !deleted.has(edge.from) && edge.from.kind === 'box') insert(edge.line, `${lineIndent(lines[edge.line])}${edge.from.reference}`);
-          if (!edge.to.declarations.length && !deleted.has(edge.to) && edge.to.kind === 'box' && edge.from !== edge.to) insert(edge.line, `${lineIndent(lines[edge.line])}${edge.to.reference}`);
+          for (const node of new Set([edge.from, edge.to])) {
+            if (node.declarations.length || deleted.has(node) || node.kind !== 'box') continue;
+            if (type === 'entity' && location.size) declareEntity(node, location.get(node)?.scope ?? node.scope);
+            else insert(edge.line, `${lineIndent(lines[edge.line])}${node.reference}`);
+          }
           continue;
         }
         if (!edge.write || !edge.label) continue;
@@ -1086,8 +1116,9 @@ export function readGraphDiagram(source: string, lines: string[], header: number
             const indent = `${lineIndent(lines[owner.fieldBlockEnd])}    `;
             for (const value of fields) insert(owner.fieldBlockEnd, `${indent}${value}`);
           } else {
-            const indent = indentFor(owner.scope);
-            insert(owner.scope.end, [`${indent}${owner.reference} {`, ...fields.map((value) => `${indent}    ${value}`), `${indent}}`].join('\n'));
+            const scope = location.get(owner)?.scope ?? owner.scope;
+            const indent = indentFor(scope);
+            insert(scope.end, [`${indent}${owner.reference} {`, ...fields.map((value) => `${indent}    ${value}`), `${indent}}`].join('\n'));
           }
         }
       }
@@ -1142,11 +1173,6 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         else insert(graph.root.end, `${from.reference} ${cardinality(element.startArrowhead ?? null, true)}${element.strokeStyle === 'dashed' ? '..' : '--'}${cardinality(element.endArrowhead ?? null, false)} ${to.reference} : "${value || 'relates to'}"`);
       }
       // Move statement-owned source, not regenerated syntax: aliases, comments and edge metadata travel intact.
-      // This reparenting algorithm handles state membership changes after canvas edits by:
-      // 1. Collecting which lines belong to states/edges that have moved to new scopes/regions.
-      // 2. Tracking their destination locations and required indentation.
-      // 3. Remapping source IDs to reflect their new nesting hierarchy.
-      // 4. Extracting moved lines from source, remapping references, and reinserting at target.
       type Move = { indices: number[]; destination: Location; indent: string };
       const owners = new Map<number, Move>();
       const moves: Move[] = [];
@@ -1157,16 +1183,19 @@ export function readGraphDiagram(source: string, lines: string[], header: number
       };
       const originalRegion = (node: Node) => node.region -
         (deletedSeparators.get(node.scope)?.filter((index) => index < node.region).length ?? 0);
+      for (const [node, destination] of location) {
+        if (deleted.has(node) || (state && node.name === '[*]')) continue;
+        if (sameLocation(destination, { scope: node.scope, region: originalRegion(node) })) continue;
+        const indices = new Set([...node.declarations, ...node.fields.map(({ line }) => line)]);
+        if (node.child) for (let line = node.child.start; line <= node.child.end; line++) indices.add(line);
+        if (indices.size) relocate([...indices].sort((a, b) => a - b), destination, lineIndent(lines[node.declarations[0]]));
+        else if (state) insertInRegion(destination, `${indentFor(destination.scope)}${node.reference}`);
+        else declareEntity(node, destination.scope);
+      }
+      const relocateEdge = (edge: Edge, destination: Location) =>
+        relocate([edge.line, ...transitionStyles.has(edge.id) ? [edge.line + 1] : [],
+          ...routes.has(edge.id) ? [routes.get(edge.id)!.line] : []], destination, lineIndent(lines[edge.line]));
       if (state) {
-        for (const node of graph.nodes.values()) {
-          if (deleted.has(node) || node.name === '[*]') continue;
-          const destination = location.get(node)!;
-          if (sameLocation(destination, { scope: node.scope, region: originalRegion(node) })) continue;
-          const indices = new Set([...node.declarations, ...node.fields.map(({ line }) => line)]);
-          if (node.child) for (let line = node.child.start; line <= node.child.end; line++) indices.add(line);
-          if (indices.size) relocate([...indices].sort((a, b) => a - b), destination, lineIndent(lines[node.declarations[0]]));
-          else insertInRegion(destination, `${indentFor(destination.scope)}${node.reference}`);
-        }
         for (const edge of graph.edges) {
           if (!edge.write || removed.has(edge.line)) continue;
           const from = location.get(edge.from)!;
@@ -1178,8 +1207,7 @@ export function readGraphDiagram(source: string, lines: string[], header: number
           }
           const oldRegion = originalRegion(edge.from);
           if (sameLocation(destination, { scope: edge.scope, region: oldRegion })) continue;
-          relocate([edge.line, ...transitionStyles.has(edge.id) ? [edge.line + 1] : [],
-            ...routes.has(edge.id) ? [routes.get(edge.id)!.line] : []], destination, lineIndent(lines[edge.line]));
+          relocateEdge(edge, destination);
         }
         for (const node of graph.nodes.values()) if (node.name === '[*]') {
           const stillUsed = graph.edges.some((edge) => {
@@ -1190,6 +1218,29 @@ export function readGraphDiagram(source: string, lines: string[], header: number
           if (!stillUsed) for (const directive of ['graph-layout', 'graph-size', 'graph-style']) {
             const line = formatting.get(`${directive} ${node.id}`);
             if (line !== undefined) removed.add(line);
+          }
+        }
+      }
+      if (type === 'entity' && location.size) {
+        // A relationship inside a Mermaid subgraph claims both endpoints. Lift it only as far
+        // as necessary, keeping any otherwise implicit endpoint declared in its original group.
+        const within = (scope: Scope, ancestor: Scope) => {
+          for (let current: Scope | undefined = scope; current; current = current.parent?.scope) {
+            if (current === ancestor) return true;
+          }
+          return false;
+        };
+        for (const edge of graph.edges) {
+          if (removed.has(edge.line) || !(location.has(edge.from) || location.has(edge.to))) continue;
+          const endpoints = [edge.from, edge.to];
+          let scope = edge.scope;
+          while (scope.parent && !endpoints.every((node) => within(location.get(node)?.scope ?? node.scope, scope))) {
+            scope = scope.parent.scope;
+          }
+          if (scope === edge.scope) continue;
+          relocateEdge(edge, { scope, region: 0 });
+          for (const node of endpoints) {
+            if (!node.declarations.length && !location.has(node) && node.scope === edge.scope) declareEntity(node, node.scope);
           }
         }
       }
@@ -1228,7 +1279,7 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         }
       }
       const slots = new Map<number, { scope: Scope; region: number; separator: boolean }[]>();
-      if (state) for (const scope of scopes) {
+      if (state || moves.length) for (const scope of scopes) {
         const ends = [...scope.separatorLines.filter((line) => !removed.has(line)), scope.end];
         const count = (separators.get(scope)?.length ?? 0) + 1;
         for (let region = 0; region < count; region++) {
@@ -1245,8 +1296,9 @@ export function readGraphDiagram(source: string, lines: string[], header: number
           for (const move of moves) if (sameLocation(move.destination, slot)) {
             const start = emitted.length;
             for (const line of move.indices) render(line, move);
-            for (const line of emitted.slice(start)) if (line.text.startsWith(move.indent)) {
-              line.text = indentFor(slot.scope) + line.text.slice(move.indent.length);
+            const indent = membershipIndent(slot.scope);
+            for (const line of emitted.slice(start)) if (line.text && line.text.startsWith(move.indent)) {
+              line.text = indent + line.text.slice(move.indent.length);
             }
           }
           for (const text of regionInsertions.get(slot.scope)?.get(slot.region) ?? []) emit(text);

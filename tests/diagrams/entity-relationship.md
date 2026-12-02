@@ -35,4 +35,22 @@ erDiagram
     ORDER }o..|| CHANNEL : uses
 ```
 
-Edit an attribute and a relationship label, then move an entity. Check that the alias, keys, comment, nested groups, and relationship cardinalities survive.
+Enlarge Orders to make room, then drag the entire Customer account box inside it. Download, reopen, reset styles, and drag it back into Sales or out to the root. Check that the alias, keys, attribute comment, and both relationships survive.
+
+## Entities declared by a relationship
+
+```mermaid
+erDiagram
+    direction LR
+    subgraph SALES [Sales]
+        "Buyer account" }o..|| CHANNEL : "uses"
+        %% graph-transition-style strokeWidth:4
+        %% graph-route [[200,130]]
+    end
+    subgraph SUPPORT [Support]
+        AGENT
+    end
+%% graph-size entity:SUPPORT 420 340
+```
+
+Drag Buyer account into Support. Channel should stay in Sales, with the original relationship, bend, and cardinalities between them.
