@@ -1,7 +1,7 @@
 import type { convertToExcalidrawElements } from '@excalidraw/excalidraw';
 import type { Arrowhead, ExcalidrawArrowElement } from '@excalidraw/excalidraw/element/types';
 import { changedConnectorStyle, readConnectorStyle, writeConnectorStyle, type ConnectorStyle } from './connectorStyle.ts';
-import { requirementDeclaration, requirementField, requirementRelationship, writeRequirementRelationship } from './requirementSyntax.ts';
+import { requirementDeclaration, requirementField, requirementRelationship, requirementRename, writeRequirementRelationship } from './requirementSyntax.ts';
 
 type Skeleton = NonNullable<Parameters<typeof convertToExcalidrawElements>[0]>[number];
 type Point = { x: number; y: number };
@@ -38,7 +38,7 @@ type Edge = {
   write?: (label: string, from: string, to: string, heads: Edge['heads'], dashed: boolean) => string;
 };
 type Paint = { fill?: string; stroke?: string; color?: string };
-type Graph = { root: Scope; nodes: Map<string, Node>; edges: Edge[]; nativePaint: Map<string, Paint> };
+type Graph = { root: Scope; nodes: Map<string, Node>; edges: Edge[]; nativePaint: Map<string, Paint>; requirementStyleLines: Set<number> };
 
 const shape = { roughness: 0, strokeWidth: 2 } as const;
 const stateId = '[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*';
@@ -63,6 +63,9 @@ const referenceName = (text: string) => unquote(text.replace(/:::[\w,\s-]+$/, ''
 const classes = (text: string) => text.match(/:::([\w-]+(?:\s*,\s*[\w-]+)*)/g)
   ?.flatMap((value) => value.slice(3).split(/\s*,\s*/)) ?? [];
 const lineIndent = (line: string) => line.match(/^[ \t]*/)?.[0] ?? '';
+const requirementStyleTarget = '(?:"[^"]+"|\\w+)';
+const requirementAppearance = new RegExp(`^(classDef|class|style)\\s+(${requirementStyleTarget}(?:\\s*,\\s*${requirementStyleTarget})*)\\s+(.+)$`);
+const requirementStyleTargets = new RegExp(requirementStyleTarget, 'g');
 
 function cardHead(token: string): Arrowhead {
   if (/[{}]/.test(token)) return token.includes('|') ? 'crowfoot_one_or_many' : 'crowfoot_many';
@@ -119,6 +122,7 @@ function parseGraph(lines: string[], header: number, type: GraphType): Graph | u
   const definitions = new Map<string, Paint>();
   const appliedClasses = new Map<string, string[]>();
   const nativePaint = new Map<string, Paint>();
+  const requirementStyleLines = new Set<number>();
   const pendingEdges: { from: string; to: string; bind: (from: Node, to: Node) => Edge }[] = [];
   let scope = root;
   let fieldOwner: Node | undefined;
@@ -191,10 +195,13 @@ function parseGraph(lines: string[], header: number, type: GraphType): Graph | u
     if (/^acc(?:Title|Descr)\s*:/i.test(body)) continue;
     if (/^accDescr\s*\{$/i.test(body)) { accessibilityBlock = true; continue; }
     const appearance = type === 'requirement'
-      ? body.match(/^(classDef|class|style)\s+("[^"]+"|\w+(?:\s*,\s*\w+)*)\s+(.+)$/)
+      ? body.match(requirementAppearance)
       : body.match(/^(classDef|class|style)\s+([\w-]+(?:\s*,\s*[\w-]+)*)\s+(.+)$/);
     if (appearance) {
-      for (const target of appearance[2].startsWith('"') ? [unquote(appearance[2])] : appearance[2].split(/\s*,\s*/)) {
+      if (type === 'requirement' && appearance[1] !== 'classDef') requirementStyleLines.add(line);
+      const targets = type === 'requirement' ? (appearance[2].match(requirementStyleTargets) ?? []).map(unquote)
+        : appearance[2].split(/\s*,\s*/);
+      for (const target of targets) {
         if (appearance[1] === 'classDef') definitions.set(target, paintOf(appearance[3]));
         else if (appearance[1] === 'style') nativePaint.set(target, { ...nativePaint.get(target), ...paintOf(appearance[3]) });
         else appliedClasses.set(target, [...appliedClasses.get(target) ?? [], ...appearance[3].split(/\s*,\s*/)]);
@@ -209,6 +216,9 @@ function parseGraph(lines: string[], header: number, type: GraphType): Graph | u
         fieldOwner.declarations.push(line);
         fieldOwner.requirementKind = declaration.kind;
         fieldOwner.classes.push(...declaration.classes);
+        const start = indent.length + body.indexOf(declaration.reference, declaration.kind.length);
+        fieldOwner.label = { line, text: labelOf(fieldOwner), write: (reference) =>
+          lines[line].slice(0, start) + reference + lines[line].slice(start + declaration.reference.length) };
         continue;
       }
       const relation = requirementRelationship(body);
@@ -216,7 +226,9 @@ function parseGraph(lines: string[], header: number, type: GraphType): Graph | u
       const { from, to, label, reverse } = relation;
       const contains = label.toLowerCase() === 'contains';
       const write = (value: string, a: string, b: string) =>
-        `${indent}${writeRequirementRelationship(a, value, b, reverse)}${suffix}`;
+        value === label
+          ? `${indent}${relation.rewriteReferences(a, b)}${lines[line].slice(indent.length + body.length)}`
+          : `${indent}${writeRequirementRelationship(a, value, b, reverse)}${suffix}`;
       pendingEdges.push({ from, to, bind: (a, b) => ({
         id: `relationship:${line}`, line, from: a, to: b, scope: root, references: [from, to],
         heads: contains ? ['circle_outline', null] : [null, 'arrow'], dashed: !contains, write,
@@ -345,7 +357,7 @@ function parseGraph(lines: string[], header: number, type: GraphType): Graph | u
     nativePaint.set(node.id, Object.assign({}, definitions.get('default'),
       ...names.map((name) => definitions.get(name)), nativePaint.get(node.name)));
   }
-  return { root, nodes, edges, nativePaint };
+  return { root, nodes, edges, nativePaint, requirementStyleLines };
 }
 
 const labelOf = (node: Node) => node.requirementKind ? `${node.requirementKind} ${node.name}` : node.label?.text ?? node.name;
@@ -763,6 +775,22 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         if (native !== undefined) { removed.add(native); removed.add(native + 1); }
       };
       for (const node of graph.nodes.values()) if (base.has(node.id) && !live.has(node.id) && !deleted.has(node)) removeNode(node);
+      const requirementNames = new Map<Node, ReturnType<typeof requirementRename>>();
+      const renamedReferences = new Map<string, string>();
+      const names = new Set<string>();
+      if (type === 'requirement') for (const node of graph.nodes.values()) {
+        if (deleted.has(node)) continue;
+        const title = updateLabel(node.label, `${node.id}:label`, labelOf(node));
+        const rename = title === undefined ? undefined : requirementRename(node.requirementKind!, title);
+        const name = rename?.name ?? node.name;
+        if (names.has(name)) throw new Error(`The name "${name}" already exists. Choose a different name.`);
+        names.add(name);
+        if (rename && name !== node.name) {
+          requirementNames.set(node, rename);
+          renamedReferences.set(node.name, rename.reference);
+          output[node.label!.line] = node.label!.write(rename.reference);
+        }
+      }
       const deletedSeparators = new Map<Scope, number[]>();
       if (state) for (const scope of scopes) {
         for (const [index, line] of scope.separatorLines.entries()) {
@@ -779,6 +807,22 @@ export function readGraphDiagram(source: string, lines: string[], header: number
       const separators = new Map<Scope, GraphCanvasElement[]>();
       const addedSeparators = new Map<Scope, GraphCanvasElement[]>();
       const initialGeometry = new Map(elements.map((element) => [element.id, element]));
+      const displacement = (node: Node): Point => {
+        const from = base.get(node.id);
+        const to = live.get(node.id);
+        return { x: from && to ? to.x - from.x : 0, y: from && to ? to.y - from.y : 0 };
+      };
+      const inheritedDisplacement = (node: Node): Point => {
+        for (let owner = node.scope.parent; owner; owner = owner.scope.parent) {
+          const delta = displacement(owner);
+          if (delta.x || delta.y) return delta;
+        }
+        return { x: 0, y: 0 };
+      };
+      const entityDisplacement = (node: Node): Point => {
+        const delta = displacement(node);
+        return delta.x || delta.y ? delta : inheritedDisplacement(node);
+      };
       const geometry = (node: Node): GraphCanvasElement => {
         const initial = initialGeometry.get(node.id)!;
         const current = live.get(node.id);
@@ -883,7 +927,7 @@ export function readGraphDiagram(source: string, lines: string[], header: number
       }
       if (state || type === 'entity') {
         for (const node of graph.nodes.values()) {
-          if (!state && (node.child || deleted.has(node))) continue;
+          if (!state && deleted.has(node)) continue;
           const previous = base.get(node.id);
           const next = live.get(node.id);
           const dx = previous && next ? next.x - previous.x : 0;
@@ -915,6 +959,15 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         }
         for (const edge of graph.edges) if (!edge.write) location.set(edge.to, location.get(edge.from)!);
       }
+      const entityParent = (scope: Scope) => scope.parent && (location.get(scope.parent)?.scope ?? scope.parent.scope);
+      const entityGroupMoved = type === 'entity' && [...location.keys()].some((node) => node.child);
+      if (entityGroupMoved) for (const [node, destination] of location) {
+        const seen = new Set([node]);
+        for (let scope: Scope | undefined = destination.scope; scope?.parent; scope = entityParent(scope)) {
+          if (seen.has(scope.parent)) throw new Error('A subgraph cannot contain itself.');
+          seen.add(scope.parent);
+        }
+      }
       const sameLocation = (a: Location, b: Location) => a.scope === b.scope && a.region === b.region;
       const regionInsertions = new Map<Scope, Map<number, string[]>>();
       const insertInRegion = ({ scope, region }: Location, value: string) => {
@@ -935,8 +988,7 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         const previous = base.get(node.id);
         const next = live.get(node.id);
         const label = updateLabel(node.label, `${node.id}:label`, labelOf(node));
-        if (label !== undefined && node.requirementKind) throw new Error('Change declaration names and kinds in Mermaid source.');
-        if (label !== undefined && label) {
+        if (label !== undefined && label && !node.requirementKind) {
           valid(label, true);
           if (node.label) output[node.label.line] = node.label.write(label);
           else if (node.insertLabel || node.kind === 'box') {
@@ -956,16 +1008,7 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         }
         if (!previous || !next) continue;
         const delta = { x: next.x - previous.x, y: next.y - previous.y };
-        const inherited = { x: 0, y: 0 };
-        for (let owner = node.scope.parent; owner; owner = owner.scope.parent) {
-          const from = base.get(owner.id);
-          const to = live.get(owner.id);
-          if (from && to) {
-            inherited.x += to.x - from.x;
-            inherited.y += to.y - from.y;
-            if (state && (inherited.x || inherited.y)) break;
-          }
-        }
+        const inherited = inheritedDisplacement(node);
         if (state && node.kind === 'note') {
           const target = graph.edges.find((edge) => !edge.write && edge.to === node)?.from;
           const from = target && base.get(target.id);
@@ -975,8 +1018,11 @@ export function readGraphDiagram(source: string, lines: string[], header: number
             if (to.y !== from.y) inherited.y = to.y - from.y;
           }
         }
-        if (Math.round(delta.x) || Math.round(delta.y) || (positions.has(node.id) && (Math.round(inherited.x) || Math.round(inherited.y)))) {
-          save('graph-layout', node.id, `${Math.round(next.x + (delta.x ? 0 : inherited.x))} ${Math.round(next.y + (delta.y ? 0 : inherited.y))}`);
+        // A structural move changes auto-layout order. Preserve the current canvas positions.
+        if (entityGroupMoved || Math.round(delta.x) || Math.round(delta.y) ||
+          (positions.has(node.id) && (Math.round(inherited.x) || Math.round(inherited.y)))) {
+          const inheritedMove = type !== 'entity' || !(delta.x || delta.y);
+          save('graph-layout', node.id, `${Math.round(next.x + (inheritedMove && !delta.x ? inherited.x : 0))} ${Math.round(next.y + (inheritedMove && !delta.y ? inherited.y : 0))}`);
         }
         if (node.child && next.width !== undefined && next.height !== undefined && previous.width !== undefined && previous.height !== undefined &&
           (Math.round(next.width - previous.width) || Math.round(next.height - previous.height))) {
@@ -997,7 +1043,8 @@ export function readGraphDiagram(source: string, lines: string[], header: number
           const value = Object.entries(paint).map(([key, value]) => `${key}:${value}`).join(',');
           if (node.requirementKind || (!state && !node.child && /^[\w-]+$/.test(node.reference))) {
             const existing = nativeStyles.get(node.id);
-            const style = `style ${styleTarget(node)} ${value}`;
+            const target = existing === undefined ? requirementNames.get(node)?.reference ?? styleTarget(node) : styleTarget(node);
+            const style = `style ${target} ${value}`;
             if (existing === undefined) insert(graph.root.end, `%% graph-native-style ${node.id}\n${style}`);
             else output[existing + 1] = style;
           } else save('graph-style', node.id, value);
@@ -1030,19 +1077,14 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         const attached = current?.boundElements?.find(({ type }) => type === 'text')?.id;
         const value = updateLabel(edge.label, attached ?? `${edge.id}:label`, '');
         const hasDeletedLabel = base.has(`${edge.id}:label`) && !live.has(`${edge.id}:label`) && !attached;
-        const movedNode = (node: Node) => base.get(node.id)?.x !== live.get(node.id)?.x || base.get(node.id)?.y !== live.get(node.id)?.y;
+        const measureDisplacement = type === 'entity' ? entityDisplacement : displacement;
+        const fromDisplacement = measureDisplacement(edge.from);
+        const toDisplacement = measureDisplacement(edge.to);
         const oldBends = previous?.points?.slice(1, -1).map((p) => scenePoint(previous, p));
         const bends = current?.points?.slice(1, -1).map((p) => scenePoint(current, p));
-        const editedBends = bends && oldBends && !movedNode(edge.from) && !movedNode(edge.to) &&
+        const editedBends = bends && oldBends && !(fromDisplacement.x || fromDisplacement.y || toDisplacement.x || toDisplacement.y) &&
           (bends.length !== oldBends.length || bends.some((p, i) => !samePoint(p, oldBends[i])));
-        const displacement = (node: Node) => {
-          const before = base.get(node.id);
-          const after = live.get(node.id);
-          return { x: before && after ? after.x - before.x : 0, y: before && after ? after.y - before.y : 0 };
-        };
-        const fromDisplacement = displacement(edge.from);
-        const toDisplacement = displacement(edge.to);
-        const translatedBends = state && route?.bends && samePoint(
+        const translatedBends = (state || type === 'entity') && route?.bends && samePoint(
           [fromDisplacement.x, fromDisplacement.y], [toDisplacement.x, toDisplacement.y],
         ) && (fromDisplacement.x || fromDisplacement.y)
           ? route.bends.map(([x, y]): Waypoint => [x + fromDisplacement.x, y + fromDisplacement.y]) : undefined;
@@ -1077,11 +1119,11 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         const heads: Edge['heads'] = type !== 'entity' ? edge.heads : [current?.startArrowhead ?? edge.heads[0], current?.endArrowhead ?? edge.heads[1]];
         const dashed = Boolean(edge.dashed);
         const label = value ?? (hasDeletedLabel ? (state ? '' : 'relates to') : edge.label.text);
-        if (label !== edge.label.text || from !== edge.from || to !== edge.to ||
+        if (label !== edge.label.text || from !== edge.from || to !== edge.to || requirementNames.has(from) || requirementNames.has(to) ||
           heads[0] !== edge.heads[0] || heads[1] !== edge.heads[1]) {
           output[edge.line] = edge.write(valid(label, !state),
-            from === edge.from ? edge.references![0] : from.reference,
-            to === edge.to ? edge.references![1] : to.reference, heads, dashed);
+            requirementNames.get(from)?.reference ?? (from === edge.from ? edge.references![0] : from.reference),
+            requirementNames.get(to)?.reference ?? (to === edge.to ? edge.references![1] : to.reference), heads, dashed);
         }
         if (newFormatting.length) {
           const line = edge.line + (saved ? 1 : 0);
@@ -1089,7 +1131,7 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         }
       }
       const created = new Map<string, { reference: string; scope: Scope; region: number }>();
-      const ids = new Set([...graph.nodes.values()].map(({ name }) => name));
+      const ids = type === 'requirement' ? names : new Set([...graph.nodes.values()].map(({ name }) => name));
       if (!state) {
         const newFields = new Map<Node, string[]>();
         const boundText = new Set([...live.values()].flatMap((element) =>
@@ -1147,7 +1189,8 @@ export function readGraphDiagram(source: string, lines: string[], header: number
       }
       const resolve = (id?: string) => {
         const node = id && graph.nodes.get(id);
-        return node && !deleted.has(node) ? { ...state ? location.get(node)! : node, reference: node.reference }
+        return node && !deleted.has(node) ? { ...state ? location.get(node)! : node,
+          reference: requirementNames.get(node)?.reference ?? node.reference }
           : id ? created.get(id) : undefined;
       };
       for (const element of live.values()) {
@@ -1225,17 +1268,22 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         // A relationship inside a Mermaid subgraph claims both endpoints. Lift it only as far
         // as necessary, keeping any otherwise implicit endpoint declared in its original group.
         const within = (scope: Scope, ancestor: Scope) => {
-          for (let current: Scope | undefined = scope; current; current = current.parent?.scope) {
+          for (let current: Scope | undefined = scope; current; current = entityParent(current)) {
             if (current === ancestor) return true;
           }
           return false;
         };
+        const movedScope = (scope: Scope) => {
+          for (let owner = scope.parent; owner; owner = owner.scope.parent) if (location.has(owner)) return true;
+          return false;
+        };
         for (const edge of graph.edges) {
-          if (removed.has(edge.line) || !(location.has(edge.from) || location.has(edge.to))) continue;
           const endpoints = [edge.from, edge.to];
+          if (removed.has(edge.line) || !(movedScope(edge.scope) ||
+            endpoints.some((node) => location.has(node) || movedScope(node.scope)))) continue;
           let scope = edge.scope;
           while (scope.parent && !endpoints.every((node) => within(location.get(node)?.scope ?? node.scope, scope))) {
-            scope = scope.parent.scope;
+            scope = entityParent(scope)!;
           }
           if (scope === edge.scope) continue;
           relocateEdge(edge, { scope, region: 0 });
@@ -1321,9 +1369,20 @@ export function readGraphDiagram(source: string, lines: string[], header: number
           }
         }
       }
-      const result = emitted.map(({ text }) => state ? text.replace(
+      for (const [node, { name }] of requirementNames) remapped.set(node.id, `requirement:${encodeURIComponent(name)}`);
+      const result = emitted.map(({ text, origin }) => {
+        if (renamedReferences.size && origin !== undefined && graph.requirementStyleLines.has(origin)) {
+          const parts = statement(text)[0].trim().match(requirementAppearance);
+          if (parts) {
+            const start = text.indexOf(parts[2], lineIndent(text).length + parts[1].length);
+            const targets = parts[2].replace(requirementStyleTargets, (target) => renamedReferences.get(unquote(target)) ?? target);
+            return text.slice(0, start) + targets + text.slice(start + parts[2].length);
+          }
+        }
+        return remapped.size ? text.replace(
         /^(\s*%% graph-(?:layout|size|style|native-style) )(\S+)/,
-        (_, prefix: string, id: string) => `${prefix}${remapped.get(id) ?? id}`) : text);
+        (_, prefix: string, id: string) => `${prefix}${remapped.get(id) ?? id}`) : text;
+      });
       const updated = result.join('\n');
       if (updated !== source && !parseGraph(updated.split('\n'), header, type)) throw new Error('This edit would leave the supported Mermaid syntax.');
       return updated;

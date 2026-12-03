@@ -54,3 +54,5 @@ erDiagram
 ```
 
 Drag Buyer account into Support. Channel should stay in Sales, with the original relationship, bend, and cardinalities between them.
+
+Reopen the original example and drag the Sales border so the whole box fits inside Support, to the right of Agent. Buyer account, Channel, and their connector bend should move with Sales. Download and reopen the diagram, then reset styles and check that Sales stays nested under Support.

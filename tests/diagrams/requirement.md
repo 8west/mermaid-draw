@@ -49,6 +49,8 @@ requirementDiagram
 
 Edit Retry's risk and the relationship type. Save and reopen; the changes should keep the reverse arrow notation and leave the other diagrams untouched.
 
+Double-click Retry's title to edit it. Try the existing name Checkout suite to see the duplicate error. Then rename it to RetryPayment and verify that the reverse relationship and the authored stroke color follow the new name after download and reopen.
+
 ## Connector bends
 
 ```mermaid

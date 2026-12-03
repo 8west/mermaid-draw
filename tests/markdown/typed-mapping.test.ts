@@ -403,6 +403,29 @@ test('moving an implicit entity to a sibling subgraph preserves its peer and the
   assert.equal(reset, moved.split('\n').filter((line) => !line.trimStart().startsWith('%% graph-')).join('\n'));
 });
 
+test('moving an entity relationship subgraph into a sibling carries its entities and bent relationship', () => {
+  const { mapping, scene, diagram } = fixture('entity-relationship', 'Entities declared by a relationship');
+  const sales = scene.find(({ id }) => id === 'entity:SALES')!;
+  const support = scene.find(({ id }) => id === 'entity:SUPPORT')!;
+  const x = support.x + 180;
+  const y = support.y + 42;
+  const moved = mapping.update(scene, scene.map((element) => element === sales ? { ...element, x, y } : element));
+  assert.match(moved, /subgraph SUPPORT \[Support\]\n        AGENT\n        subgraph SALES \[Sales\]\n            "Buyer account" \}o\.\.\|\| CHANNEL : "uses"\n            %% graph-transition-style strokeWidth:4/);
+  const reopened = readMappedDiagram(moved)!;
+  const destination = reopened.elements.find(({ id }) => id === support.id)!;
+  assert.deepEqual([destination.x, destination.y], [support.x, support.y]);
+  for (const id of ['entity:Buyer%20account', 'entity:CHANNEL']) {
+    const previous = scene.find((element) => element.id === id)!;
+    const next = reopened.elements.find((element) => element.id === id)!;
+    assert.deepEqual([next.x, next.y], [previous.x + x - sales.x, previous.y + y - sales.y]);
+  }
+  const link = reopened.elements.find((element) => element.type === 'arrow')!;
+  assert.deepEqual([link.start?.id, link.end?.id, link.strokeWidth, link.strokeStyle],
+    ['entity:Buyer%20account', 'entity:CHANNEL', 4, 'dashed']);
+  assert.match(moved, /%% graph-route \[\[686,172\]\]/);
+  assert.match(resetDiagramFormatting(moved, diagram.source), /AGENT\n        subgraph SALES/);
+});
+
 test('moving an entity to root carries its complete attribute block but not neighboring statements', () => {
   const { diagram } = fixture('entity-relationship', 'Attributes and subgraphs');
   const source = diagram.source.replace('            string? email', '            %% Optional contact details\n\n            string? email');
@@ -919,6 +942,29 @@ test('requirement fields, typed links and formatting round-trip without rewritin
     : element.type === 'text' && element.text === 'risk: medium' ? { ...element, originalText: 'risk: high' } : element));
   assert.equal(readMappedDiagram(again)!.elements.find(({ id }) => id === box)?.y, 135);
   assert.equal(resetDiagramFormatting(again, diagram.source), semantic.replace('risk: medium', 'risk: high'));
+});
+
+test('renaming a requirement updates both relationship directions and keeps formatting attached', () => {
+  const { diagram } = fixture('requirement', 'Fields and reverse links');
+  const source = diagram.source +
+    '"Checkout suite"  - traces ->  Retry  %% keep spacing\n' +
+    '%% graph-layout requirement:Retry 45 70\n';
+  const mapping = readMappedDiagram(source)!;
+  const before = sceneOf(mapping);
+  const rename = (name: string) => mapping.update(before, before.map((element) =>
+    element.id === 'requirement:Retry:label' ? { ...element, originalText: name } : element));
+  assert.throws(() => rename('Checkout suite'), /already exists/);
+  const renamed = rename('functionalRequirement RetryPayment');
+  assert.equal(renamed, source
+    .replace('functionalRequirement Retry {', 'functionalRequirement RetryPayment {')
+    .replace('Retry <- verifies', 'RetryPayment <- verifies')
+    .replace('->  Retry  %%', '->  RetryPayment  %%')
+    .replace('style Retry ', 'style RetryPayment ')
+    .replace('requirement:Retry ', 'requirement:RetryPayment '));
+  const reopened = readMappedDiagram(renamed)!;
+  const box = reopened.elements.find(({ id }) => id === 'requirement:RetryPayment')!;
+  assert.deepEqual([box.x, box.y, box.strokeColor], [45, 70, '#1971c2']);
+  assert.throws(() => rename('element Retry'), /kind/);
 });
 
 test('requirement syntax covers every declaration and relationship kind, with forward references', () => {

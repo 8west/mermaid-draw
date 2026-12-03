@@ -115,6 +115,58 @@ test('ER entity membership survives download, reopen, reset and the reverse drag
   }
 });
 
+test('dropping a populated entity relationship subgraph into a sibling survives download and reopen', { timeout: 25_000 }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } });
+    await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    page.setDefaultTimeout(4000);
+    const path = examplePath('entity-relationship');
+    const feature = 'Entities declared by a relationship';
+    const example = (value: string) => exampleNamed(openDocument(path, value), feature).source;
+    const original = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+    const before = example(original);
+    const open = page.getByLabel('Open Markdown or Mermaid file');
+    const tab = page.getByRole('tab', { name: feature, exact: true });
+    const canvas = page.getByRole('tabpanel').locator('.excalidraw');
+    const download = page.getByRole('button', { name: 'Download', exact: true }).and(page.locator(':enabled'));
+    await open.setInputFiles(path);
+    await tab.click();
+    await download.waitFor();
+    const bounds = await canvas.boundingBox();
+    assert.ok(bounds);
+    const boxes = readMappedDiagram(before)!.elements.filter(({ type }) => type === 'rectangle');
+    const sales = boxes.find(({ id }) => id === 'entity:SALES')!;
+    const support = boxes.find(({ id }) => id === 'entity:SUPPORT')!;
+    const midX = (Math.min(...boxes.map(({ x }) => x)) + Math.max(...boxes.map(({ x, width }) => x + width!))) / 2;
+    const midY = (Math.min(...boxes.map(({ y }) => y)) + Math.max(...boxes.map(({ y, height }) => y + height!))) / 2;
+    const x = bounds.x + bounds.width / 2 - midX + sales.x + sales.width! / 2;
+    const y = bounds.y + bounds.height / 2 - midY + sales.y;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + support.x + 180 - sales.x, y + support.y + 42 - sales.y, { steps: 12 });
+    await page.mouse.up();
+
+    const pending = page.waitForEvent('download');
+    await download.click();
+    const saved = readFileSync((await (await pending).path())!, 'utf8');
+    const nested = example(saved);
+    assert.match(nested, /subgraph SUPPORT \[Support\]\n        AGENT\n        subgraph SALES \[Sales\]\n            "Buyer account" \}o\.\.\|\| CHANNEL : "uses"/);
+    assert.equal(saved.replace(/\r\n/g, '\n'), original.replace(before, nested));
+
+    await open.setInputFiles({ name: 'nested-sales.md', mimeType: 'text/markdown', buffer: Buffer.from(saved) });
+    await page.getByRole('heading', { name: 'nested-sales.md', exact: true }).waitFor();
+    await tab.click();
+    await canvas.waitFor();
+    await page.getByRole('button', { name: 'Reset styles' }).click();
+    await page.getByRole('tab', { name: 'SOURCE', exact: true }).click();
+    const reset = await page.getByRole('textbox', { name: 'Document source' }).inputValue();
+    assert.equal(example(reset), resetDiagramFormatting(nested, before));
+  } finally {
+    await browser.close();
+  }
+});
+
 test('renaming an entity attribute on the canvas preserves its key and comment after reopen', { timeout: 25_000 }, async () => {
   const browser = await chromium.launch();
   try {
@@ -296,6 +348,70 @@ for (const scenario of ['color keeps styling panel open', 'shape and text styles
     }
   });
 }
+
+test('requirement canvas rename rejects a duplicate and preserves references through download and reopen', { timeout: 30_000 }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    page.setDefaultTimeout(5000);
+    const file = examplePath('requirement');
+    const original = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    const feature = 'Fields and reverse links';
+    const example = (document: string) => exampleNamed(openDocument(file, document), feature).source;
+    const open = page.getByLabel('Open Markdown or Mermaid file');
+    const tab = page.getByRole('tab', { name: feature, exact: true });
+    const canvas = page.getByRole('tabpanel').locator('.excalidraw');
+    const edit = canvas.locator('textarea:visible');
+    const download = page.getByRole('button', { name: 'Download', exact: true }).and(page.locator(':enabled'));
+    const openTitle = async (document: string, name: string, initialHeight?: number) => {
+      const bounds = await canvas.boundingBox();
+      assert.ok(bounds);
+      const elements = readMappedDiagram(example(document))!.elements;
+      const title = elements.find(({ id }) => id === `requirement:${name}:label`)!;
+      const boxes = elements.filter(({ type }) => type === 'rectangle');
+      const x = bounds.x + (bounds.width - Math.max(...boxes.map((box) => box.x + box.width!))) / 2 + title.x + 30;
+      // The validation notice shrinks the canvas, but the viewport keeps its scroll position.
+      const y = bounds.y + ((initialHeight ?? bounds.height) - Math.max(...boxes.map((box) => box.y + box.height!))) / 2 + title.y + 10;
+      await page.mouse.dblclick(x, y);
+      await page.mouse.dblclick(x, y);
+      assert.equal(await edit.inputValue(), `functionalRequirement ${name}`);
+      return bounds.height;
+    };
+    const rename = async (name: string) => {
+      await edit.fill(name);
+      await page.keyboard.press('Escape');
+      await edit.waitFor({ state: 'hidden' });
+    };
+
+    await open.setInputFiles(file);
+    await tab.click();
+    await download.waitFor();
+    const initialHeight = await openTitle(original, 'Retry');
+    await rename('Checkout suite');
+    await page.getByRole('alert').filter({ hasText: /Checkout suite.*already exists/ }).waitFor();
+    await page.getByRole('tab', { name: 'SOURCE', exact: true }).click();
+    assert.equal(await page.getByRole('textbox', { name: 'Document source' }).inputValue(), original);
+    await tab.click();
+    await openTitle(original, 'Retry', initialHeight);
+    await rename('RetryPayment');
+    const pending = page.waitForEvent('download');
+    await download.click();
+    const saved = readFileSync((await (await pending).path())!, 'utf8');
+    assert.equal(saved.replace(/\r\n/g, '\n'), original.replace(example(original), example(original)
+      .replace('functionalRequirement Retry {', 'functionalRequirement RetryPayment {')
+      .replace('Retry <- verifies', 'RetryPayment <- verifies')
+      .replace('style Retry ', 'style RetryPayment ')));
+
+    await open.setInputFiles({ name: 'renamed-requirement.md', mimeType: 'text/markdown', buffer: Buffer.from(saved) });
+    await page.getByRole('heading', { name: 'renamed-requirement.md', exact: true }).waitFor();
+    await tab.click();
+    await download.waitFor();
+    await openTitle(saved, 'RetryPayment');
+  } finally {
+    await browser.close();
+  }
+});
 
 test('requirement field edits and repeated moves survive download, reopen and reset', { timeout: 25_000 }, async () => {
   const browser = await chromium.launch();
