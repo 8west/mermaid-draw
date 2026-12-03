@@ -115,6 +115,61 @@ test('ER entity membership survives download, reopen, reset and the reverse drag
   }
 });
 
+test('renaming an entity attribute on the canvas preserves its key and comment after reopen', { timeout: 25_000 }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } });
+    await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    page.setDefaultTimeout(4000);
+    const path = examplePath('entity-relationship');
+    const original = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+    const feature = 'Attributes and subgraphs';
+    const open = page.getByLabel('Open Markdown or Mermaid file');
+    const tab = page.getByRole('tab', { name: feature, exact: true });
+    const canvas = page.getByRole('tabpanel').locator('.excalidraw');
+    const download = page.getByRole('button', { name: 'Download', exact: true }).and(page.locator(':enabled'));
+    const before = 'string? email UK "Contact address"';
+    const after = 'string? billingEmail UK "Contact address"';
+    const edit = canvas.locator('textarea:visible');
+
+    const openAttribute = async (document: string, value: string) => {
+      await tab.click();
+      await download.waitFor();
+      const bounds = await canvas.boundingBox();
+      assert.ok(bounds);
+      const { source } = exampleNamed(openDocument(path, document), feature);
+      const elements = readMappedDiagram(source)!.elements;
+      const boxes = elements.filter(({ type }) => type === 'rectangle');
+      const field = elements.find((element) => element.type === 'text' && element.text === value);
+      assert.ok(field, `missing attribute row: ${value}`);
+      const midX = (Math.min(...boxes.map(({ x }) => x)) + Math.max(...boxes.map(({ x, width }) => x + width!))) / 2;
+      const midY = (Math.min(...boxes.map(({ y }) => y)) + Math.max(...boxes.map(({ y, height }) => y + height!))) / 2;
+      const x = bounds.x + bounds.width / 2 - midX + field.x + 30;
+      const y = bounds.y + bounds.height / 2 - midY + field.y + 8;
+      // Enter the entity's group, then open its attribute text editor.
+      await page.mouse.dblclick(x, y);
+      await page.mouse.dblclick(x, y);
+      assert.equal(await edit.inputValue(), value);
+    };
+
+    await open.setInputFiles(path);
+    await openAttribute(original, before);
+    await edit.fill(after);
+    await page.keyboard.press('Escape');
+    await edit.waitFor({ state: 'hidden' });
+    const pending = page.waitForEvent('download');
+    await download.click();
+    const exported = readFileSync((await (await pending).path())!, 'utf8');
+    assert.equal(exported.replace(/\r\n/g, '\n'), original.replace(before, after));
+
+    await open.setInputFiles({ name: 'renamed-attribute.md', mimeType: 'text/markdown', buffer: Buffer.from(exported) });
+    await page.getByRole('heading', { name: 'renamed-attribute.md', exact: true }).waitFor();
+    await openAttribute(exported, after);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('C4 fields edit on canvas and survive source sync', { timeout: 20_000 }, async () => {
   const browser = await chromium.launch();
   try {
