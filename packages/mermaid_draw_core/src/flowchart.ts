@@ -22,7 +22,7 @@ type Diagram = {
 };
 
 const endpoint = String.raw`([A-Za-z][\w-]*)(?:\[([^\[\]]+)\])?`;
-const edge = new RegExp(String.raw`^(\s*)${endpoint}\s*(<-->|-->|---)(?:\s*\|([^|\r\n]+)\|)?\s*${endpoint}\s*$`);
+const edge = new RegExp(String.raw`^(\s*)${endpoint}\s*(<-->|-->|---)(?:\s*\|([^|\r\n]+)\|)?\s*${endpoint}\s*$`, 'd');
 const declaration = new RegExp(String.raw`^\s*${endpoint}\s*$`);
 const layout = /^\s*%% layout ([A-Za-z][\w-]*)\s+(.+)$/;
 const arrowLayout = /^\s*%% arrow ([A-Za-z][\w-]*) ([A-Za-z][\w-]*) (.+)$/;
@@ -252,6 +252,55 @@ export function readFlowchart(source: string): Diagram {
     }
   }
   return { nodeIds, subgraphIds, positions, arrows, styles, source: lines.join('\n'), repairs };
+}
+
+/** Rename source references within the editable flowchart subset, keeping visible labels. */
+export function renameFlowchartNode(source: string, before: string, after: string): string {
+  const diagram = readFlowchart(source);
+  if (diagram.repairs.length) throw new Error('Apply the layout repairs before renaming a node.');
+  if (!diagram.nodeIds.has(before) || diagram.subgraphIds.has(before)) {
+    throw new Error(`No flowchart node with ID ${before}.`);
+  }
+  if (!/^[A-Za-z][\w-]*$/.test(after) || reservedNodeIds.has(after.toLowerCase())) {
+    throw new Error('Use a node ID starting with a letter, followed by letters, digits, underscores, or hyphens.');
+  }
+  if (diagram.nodeIds.has(after)) throw new Error(`The ID ${after} is already in use.`);
+
+  const [header, ...lines] = source.split('\n');
+  let needsLabel = !lines.some((line) => {
+    const node = line.match(declaration);
+    const connection = line.match(edge);
+    return (node?.[1] === before && node[2] !== undefined)
+      || (connection?.[2] === before && connection[3] !== undefined)
+      || (connection?.[6] === before && connection[7] !== undefined);
+  });
+  const renamed = lines.map((line) => {
+    const connection = line.match(edge);
+    const endpointIndex = connection?.[2] === before ? 2 : connection?.[6] === before ? 6 : undefined;
+    if (endpointIndex !== undefined && connection?.indices) {
+      const [start, end] = connection.indices[endpointIndex];
+      const label = needsLabel ? `[${before}]` : '';
+      needsLabel = false;
+      // Separate a right endpoint beginning with o or x from Mermaid's edge markers.
+      const gap = endpointIndex === 6 && /^[ox]/.test(after) && line[start - 1] === '-' ? ' ' : '';
+      return line.slice(0, start) + gap + after + label + line.slice(end);
+    }
+    if (line.match(declaration)?.[1] === before) {
+      const start = line.length - line.trimStart().length;
+      return line.slice(0, start) + after + line.slice(start + before.length);
+    }
+    if (line.match(layout)?.[1] === before || line.match(styleLine)?.[1] === before) {
+      return line.replace(/^(\s*(?:%% layout|style)\s+)\S+/, `$1${after}`);
+    }
+    if (arrowLayout.test(line)) {
+      return line.replace(/^(\s*%% arrow )(\S+) (\S+)/, (_, prefix, start, end) =>
+        `${prefix}${start === before ? after : start} ${end === before ? after : end}`);
+    }
+    return line;
+  });
+  const result = [header, ...renamed].join('\n');
+  readFlowchart(result);
+  return result;
 }
 
 /** Keep surviving endpoints as standalone nodes when deleting an inline edge. */

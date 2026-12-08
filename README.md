@@ -54,6 +54,7 @@ Other diagram types and blocks with unsupported syntax are shown as read-only so
 - Reset canvas formatting for supported diagrams without undoing content edits or reordering.
 - Open Markdown files with multiple diagrams in separate tabs while preserving prose and unsupported diagram blocks.
 - Use the standalone web editor offline, or edit the same files in VS Code with live synchronization to the text document.
+- Use the experimental WebMCP tools to navigate the web editor and review flowchart node ID renames. In VS Code, use the bundled `/mermaid-draw` skill for metadata-aware source edits. See [Agent tools](docs/AgentTools.md).
 
 ## Quick start
 

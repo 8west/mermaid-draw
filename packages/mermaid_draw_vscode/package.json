@@ -30,6 +30,9 @@
   "main": "./dist/extension/extension.cjs",
   "activationEvents": [],
   "contributes": {
+    "chatSkills": [
+      { "path": "./skills/mermaid-draw/SKILL.md" }
+    ],
     "customEditors": [
       {
         "viewType": "mermaidDraw.editor",

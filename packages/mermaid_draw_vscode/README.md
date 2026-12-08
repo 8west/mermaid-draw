@@ -9,6 +9,12 @@ Edit Mermaid diagrams on an Excalidraw canvas without leaving the editor.
 - Canvas edits update the text document immediately; save, undo, and redo work as usual. Edits to the text, from any editor, redraw the canvas.
 - **MermaidDraw: Open Source Text** opens the text beside the canvas.
 
+## Agent skill
+
+Run `/mermaid-draw` in Copilot Chat to use the skill bundled with the extension. Name the file, the diagram heading if the file has several Mermaid blocks, and the old and new node IDs. For example, ask it to rename `Start` to `ReceiveOrder` in the **Receive the order** flowchart while preserving the label and canvas layout.
+
+The skill guides the agent through editing relationship endpoints, style targets, layout comments, and canvas-only bindings in the source. It uses the agent's usual editing tools. Review the diff and open **Diagnostics** in MermaidDraw to check the result.
+
 ## Supported diagram types
 
 | Diagram | Canvas support |

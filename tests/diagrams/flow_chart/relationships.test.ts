@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { openDocument } from '../../../packages/mermaid_draw_core/src/diagramDocument.ts';
 import {
-  chooseNodeId, getRelationshipSyntax, readFlowchart, removeRelationship, renameNewNode, resetCanvasFormatting, writeArrow, writeLabel,
+  chooseNodeId, getRelationshipSyntax, readFlowchart, removeRelationship, renameFlowchartNode, renameNewNode, resetCanvasFormatting, writeArrow, writeLabel,
   writePosition, writeRelationship,
 } from '../../../packages/mermaid_draw_core/src/flowchart.ts';
 import { exampleNamed, examplePath } from '../examples.ts';
@@ -25,6 +25,17 @@ test('redraw accepts subgraphs with a local direction', () => {
 test('redraw accepts labeled, bidirectional Mermaid relationships', () => {
   const diagram = readFlowchart('flowchart LR\n    A[Thing A] <-->|works with| B[Thing B]\n');
   assert.deepEqual([...diagram.nodeIds], ['A', 'B']);
+});
+
+test('renaming a flowchart ID preserves visible labels and valid formatting references', () => {
+  const source = 'flowchart LR\nsubgraph Group\nA[A] ---B\nC <-->|B stays in the label| B\nend\n'
+    + '%% B stays in the comment\nstyle B fill:#abc\n%% layout B 10 20\n';
+  const renamed = renameFlowchartNode(source, 'B', 'outside');
+  assert.equal(renamed, 'flowchart LR\nsubgraph Group\nA[A] --- outside[B]\nC <-->|B stays in the label| outside\nend\n'
+    + '%% B stays in the comment\nstyle outside fill:#abc\n%% layout outside 10 20\n');
+  assert.throws(() => renameFlowchartNode(source, 'B', 'Group'), /already in use/);
+  assert.throws(() => renameFlowchartNode(source, 'Group', 'Other'), /No flowchart node/);
+  assert.throws(() => renameFlowchartNode(source, 'B', 'end'), /Use a node ID/);
 });
 
 test('node appearance overrides round-trip without replacing native fill and stroke', () => {

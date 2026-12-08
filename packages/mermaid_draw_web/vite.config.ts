@@ -10,7 +10,8 @@ function inlineExcalidrawFonts(): Plugin {
     apply: 'build',
     enforce: 'pre',
     transform(code, id) {
-      if (!/\/@excalidraw\/excalidraw\/dist\/prod\/[^/]+\.js$/.test(id)) return;
+      // An inherited NODE_ENV can select Excalidraw's development entry during a build.
+      if (!/\/@excalidraw\/excalidraw\/dist\/(?:dev|prod)\/[^/]+\.js$/.test(id)) return;
 
       // Excalidraw accepts data URLs; relative font strings would fall back to its CDN.
       const embedded = code.replace(/(["'])(\.\/fonts\/[\w/-]+\.woff2)\1/g, (_, _quote, font: string) => {

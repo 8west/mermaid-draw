@@ -37,9 +37,10 @@ Web pages use the latest stable Vue and run entirely in the browser, with no bac
 - Flowcharts and subsets of sequence, class, state, entity relationship, requirement, and C4 diagrams are editable. See the [supported diagrams](../../README.md#supported-documents-and-diagrams) for current limits.
 - Candidate types and their value and Excalidraw fit are assessed in the [diagram type support plan](./diagram-type-support-plan.md).
 
-## Future features
+## Agent tools
 
-- **VS Code toolkit: MermaidDraw agent skill.** Bundle a skill that explains MermaidDraw's `%%` metadata comments and guides agents through intentional node ID renames. Update references within the affected diagram, including relationship endpoints, style targets, node and arrow layout comments, and canvas-only bindings where applicable. Preserve labels and unrelated comments, and validate for stale references. This is agent guidance, not a change to the editor's [automatic repair rules](./issues/03-define-round-trip-editing.md).
+- The VS Code extension bundles the `/mermaid-draw` skill for metadata-aware source edits and intentional flowchart node ID renames.
+- The web editor offers opt-in WebMCP tools to list and select diagrams, read shared diagnostics, and preview flowchart node ID renames for user review. See [Agent tools](../../docs/AgentTools.md).
 
 ## Out of scope
 

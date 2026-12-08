@@ -417,8 +417,8 @@ test('requirement field edits and repeated moves survive download, reopen and re
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-    page.setDefaultTimeout(3000);
     await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    page.setDefaultTimeout(3000);
     const file = examplePath('requirement');
     const original = readFileSync(file, 'utf8');
     const feature = 'Fields and reverse links';
@@ -483,8 +483,8 @@ test('dragging a requirement connector midpoint keeps the bend and enables downl
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-    page.setDefaultTimeout(3000);
     await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    page.setDefaultTimeout(3000);
     const file = examplePath('requirement');
     const document = openDocument(file, readFileSync(file, 'utf8'));
     const original = exampleNamed(document, 'Checkout relationships').source +
@@ -547,8 +547,8 @@ test('requirement arrow types survive switching, download and reopen without cha
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-    page.setDefaultTimeout(3000);
     await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    page.setDefaultTimeout(3000);
     const file = examplePath('requirement');
     const document = openDocument(file, readFileSync(file, 'utf8'));
     let saved = exampleNamed(document, 'Connector bends').source;

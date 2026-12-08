@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue';
+import { renameCanvasNodeBindings } from '@mermaid-draw/core/canvas-extras';
 import { openDocument, resetDiagramFormatting } from '@mermaid-draw/core/document';
+import { renameFlowchartNode } from '@mermaid-draw/core/flowchart';
 import mermaidIcon from './assets/mermaid-pencil.svg';
+import { loadFlowchartScene } from './flowchartScene.ts';
 import RenderPrototype from './RenderPrototype.vue';
+import { getWebMcpContext, registerEditorTools } from './webMcp.ts';
 
 type DocumentModel = ReturnType<typeof openDocument>;
 type Diagram = DocumentModel['diagrams'][number];
@@ -18,13 +22,30 @@ const diagnosticsOpen = ref(false);
 const states = reactive(new Map<number, CanvasState>());
 const draft = ref<string | null>(null);
 const recoverableSource = ref<string | null>(null);
-const sourceText = computed(() => current.value.save(new Map(slots.value.flatMap(({ key, diagram }) => {
+const webMcpContext = getWebMcpContext(document);
+const webMcpState = ref<'off' | 'starting' | 'on' | 'error'>('off');
+const sharedKey = ref<number>();
+const sharedSlot = computed(() => slots.value.find(({ key }) => key === sharedKey.value));
+type RenameChange = { line: number; before: string; after: string } | { line: number; binding: true };
+const renamePreview = shallowRef<{
+  key: number; before: string; after: string; source: string; result: string; changes: RenameChange[];
+}>();
+let webMcpSession: AbortController | undefined;
+let renameRequest = 0;
+const diagramEdits = computed(() => new Map(slots.value.flatMap(({ key, diagram }) => {
   const state = states.get(key);
   return state ? [[diagram.id, state.source] as const] : [];
-}))));
+})));
+const sourceText = computed(() => current.value.save(diagramEdits.value));
 const editorText = computed(() => (draft.value ?? sourceText.value).replace(/\r\n?/g, '\n'));
 const dirty = computed(() => editorText.value !== sourceText.value.replace(/\r\n?/g, '\n'));
 const activeSlot = computed(() => slots.value.find(({ key }) => key === selected.value));
+const canApplyRename = computed(() => {
+  const preview = renamePreview.value;
+  if (!preview || preview.key !== sharedKey.value || dirty.value || loading.value) return false;
+  const state = states.get(preview.key);
+  return Boolean(state && !state.busy && !state.error && state.source === preview.source);
+});
 const canResetStyles = computed(() => {
   const slot = activeSlot.value;
   if (!slot?.diagram.resettable || loading.value || dirty.value) return false;
@@ -41,7 +62,100 @@ const validating = computed(() => slots.value.some(({ key, diagram }) => diagram
 const canSave = computed(() => !loading.value && !dirty.value && !validating.value && !failures.value.length);
 const notice = computed(() => fileError.value || (dirty.value ? 'Apply source changes before downloading.' :
   failures.value.length ? 'Fix diagram errors before downloading.' : ''));
-const layoutSignal = computed(() => `${diagnosticsOpen.value}:${notice.value}`);
+function clearRenamePreview() {
+  renameRequest++;
+  renamePreview.value = undefined;
+}
+
+function shareDiagram(key?: number) {
+  clearRenamePreview();
+  sharedKey.value = key;
+}
+
+function stopWebMcp() {
+  webMcpSession?.abort();
+  webMcpSession = undefined;
+  shareDiagram();
+  webMcpState.value = 'off';
+}
+
+onBeforeUnmount(stopWebMcp);
+
+function sharedDiagram(id: number) {
+  const slot = sharedSlot.value;
+  if (!slot || slot.key !== id) throw new Error('Ask the user to share this diagram in MermaidDraw.');
+  return slot;
+}
+
+async function previewNodeRename(id: number, before: string, after: string, signal?: AbortSignal) {
+  const { diagram } = sharedDiagram(id);
+  const state = states.get(id);
+  if (dirty.value || !diagram.editable || !state || state.busy || state.error) {
+    throw new Error('Open a valid editable flowchart and resolve pending source changes before previewing a rename.');
+  }
+  clearRenamePreview();
+  const request = renameRequest;
+  const source = state.source;
+  const result = renameCanvasNodeBindings(renameFlowchartNode(source, before, after), before, after);
+  await loadFlowchartScene(result);
+  if (request !== renameRequest || signal?.aborted || dirty.value || states.get(id)?.source !== source) {
+    return { error: 'The rename preview was superseded. Request it again for the current diagram.' };
+  }
+  const updated = result.split('\n');
+  const changes = source.split('\n').flatMap<RenameChange>((text, index) => {
+    if (text === updated[index]) return [];
+    if (/^\s*%% excalidraw\b/.test(text)) return [{ line: index + 1, binding: true }];
+    return [{ line: index + 1, before: text, after: updated[index] }];
+  });
+  renamePreview.value = { key: id, before, after, source, result, changes };
+  return { diagramId: id, changedLines: changes.map(({ line }) => line), awaitingUserReview: true };
+}
+
+async function startWebMcp() {
+  if (!webMcpContext || webMcpSession) return;
+  const session = new AbortController();
+  webMcpSession = session;
+  webMcpState.value = 'starting';
+  try {
+    await registerEditorTools(webMcpContext, {
+      listDiagrams: () => ({ diagrams: slots.value.map(({ key, diagram }) => ({
+        id: key, title: diagram.title, editable: diagram.editable,
+        selected: key === selected.value, shared: key === sharedKey.value,
+      })) }),
+      selectDiagram: (id) => {
+        if (!slots.value.some(({ key }) => key === id)) throw new Error('Diagram ID is no longer available. List diagrams again.');
+        if (dirty.value) throw new Error('Apply or discard the source draft before switching diagrams.');
+        selectTab(id);
+        return { diagramId: id };
+      },
+      getDiagnostics: (id) => {
+        const { diagram } = sharedDiagram(id);
+        const state = states.get(id);
+        if (!diagram.editable) return { diagramId: id, status: 'Read only', error: null };
+        if (!state || state.busy) return { diagramId: id, status: 'Validating', error: null };
+        return { diagramId: id, status: state.error ? 'Error' : state.status, error: state.error || null };
+      },
+      previewNodeRename,
+    }, session.signal);
+    if (!session.signal.aborted) webMcpState.value = 'on';
+  } catch {
+    if (session.signal.aborted) return;
+    stopWebMcp();
+    webMcpState.value = 'error';
+  }
+}
+
+function applyRename() {
+  const preview = renamePreview.value;
+  const target = sharedSlot.value;
+  if (!preview || !target || !canApplyRename.value) return;
+  const edits = new Map(diagramEdits.value);
+  edits.set(target.diagram.id, preview.result);
+  install(openDocument(current.value.name, current.value.save(edits)), true);
+  selected.value = slots.value.find(({ diagram }) => diagram.id === target.diagram.id)?.key ?? 0;
+}
+
+const layoutSignal = computed(() => `${diagnosticsOpen.value}:${notice.value}:${Boolean(renamePreview.value)}`);
 
 watch([sourceText, validating, failures], ([text, working, errors]) => {
   if (!working && !errors.length) recoverableSource.value = text;
@@ -67,6 +181,7 @@ function install(document: DocumentModel, reuse: boolean) {
   current.value = document;
   slots.value = document.diagrams.map((diagram) => ({ key: reusable.get(diagram.id)?.key ?? nextKey++, diagram }));
   for (const key of states.keys()) if (!used.has(key)) states.delete(key);
+  if (sharedKey.value !== undefined && !used.has(sharedKey.value)) shareDiagram();
   draft.value = null;
 }
 
@@ -75,6 +190,7 @@ async function openFile(event: Event) {
   if (!(field instanceof HTMLInputElement)) return;
   const file = field.files?.[0];
   if (!file) return;
+  stopWebMcp();
   field.value = '';
   loading.value = true;
   fileError.value = '';
@@ -107,9 +223,7 @@ function restoreSource() {
 function resetStyles() {
   const slot = activeSlot.value;
   if (!slot || !canResetStyles.value) return;
-  const edits = new Map<number, string>(slots.value.map(({ key, diagram }) =>
-    [diagram.id, states.get(key)?.source ?? diagram.source],
-  ));
+  const edits = new Map(diagramEdits.value);
   const source = edits.get(slot.diagram.id) ?? slot.diagram.source;
   edits.set(slot.diagram.id, resetDiagramFormatting(source, slot.diagram.source));
   const diagramId = slot.diagram.id;
@@ -190,6 +304,44 @@ function download() {
     <p v-if="notice" class="notice" :role="fileError ? 'alert' : 'status'">{{ notice }}</p>
     <div class="workspace">
       <div class="workspace-header">
+        <details v-if="webMcpContext" class="webmcp">
+          <summary>WebMCP{{ webMcpState === 'on' ? ' on' : '' }}{{ renamePreview ? ' · Review rename' : '' }}</summary>
+          <div class="webmcp-controls">
+            <p>Enable browser agents to list and switch diagram tabs. Share a diagram to expose its diagnostics and allow flowchart rename previews.</p>
+            <div class="file-actions">
+              <button v-if="webMcpState === 'off' || webMcpState === 'error'" type="button" class="action secondary"
+                :disabled="loading" @click="startWebMcp">Enable WebMCP</button>
+              <button v-else type="button" class="action secondary" @click="stopWebMcp">Disable WebMCP</button>
+              <template v-if="webMcpState === 'on'">
+                <button type="button" class="action secondary"
+                  :disabled="!activeSlot || activeSlot.key === sharedKey" @click="shareDiagram(activeSlot?.key)"
+                >Share active diagram</button>
+                <button v-if="sharedSlot" type="button" class="action secondary" @click="shareDiagram()">Stop sharing diagram</button>
+              </template>
+            </div>
+            <p v-if="webMcpState === 'starting'" role="status">Registering WebMCP tools…</p>
+            <p v-else-if="webMcpState === 'error'" role="alert">The browser could not register MermaidDraw tools.</p>
+            <p v-else-if="sharedSlot" role="status">Sharing <strong>{{ sharedSlot.diagram.title }}</strong>.</p>
+            <section v-if="renamePreview" aria-labelledby="rename-preview-title" class="rename-preview">
+              <h2 id="rename-preview-title">Rename {{ renamePreview.before }} to {{ renamePreview.after }} in {{ sharedSlot?.diagram.title }}</h2>
+              <ul>
+                <li v-for="change in renamePreview.changes" :key="change.line">
+                  <strong>Line {{ change.line }}</strong>
+                  <span v-if="'binding' in change"> Update canvas-only bindings.</span>
+                  <template v-else>
+                    <del>{{ change.before }}</del>
+                    <ins>{{ change.after }}</ins>
+                  </template>
+                </li>
+              </ul>
+              <p v-if="!canApplyRename" role="status">The diagram or source draft changed. Request a fresh preview.</p>
+              <div class="file-actions">
+                <button type="button" class="action primary" :disabled="!canApplyRename" @click="applyRename">Apply rename</button>
+                <button type="button" class="action secondary" @click="clearRenamePreview">Dismiss preview</button>
+              </div>
+            </section>
+          </div>
+        </details>
         <div class="tabs-bar">
           <div role="tablist" aria-label="Document and diagrams" class="tabs">
             <button id="editor-tab-0" class="source-tab" type="button" role="tab" :aria-selected="selected === 0"
@@ -317,6 +469,15 @@ main { display: flex; flex-direction: column; min-inline-size: 0; gap: 0.3rem; p
 .source-errors { padding-inline-start: 2rem; max-block-size: 25dvh; overflow: auto; }
 .workspace { display: grid; flex: 1; min-block-size: 0; grid-template-rows: auto minmax(0, 1fr); }
 .workspace-header { display: flex; flex-direction: column; min-inline-size: 0; }
+.webmcp { border-block-end: 1px solid var(--border); background: var(--surface); font-size: 0.85rem; }
+.webmcp summary { padding: 0.45rem 0.65rem; cursor: pointer; }
+.webmcp-controls { padding: 0 0.65rem 0.65rem; }
+.webmcp-controls p { margin: 0.4rem 0; }
+.rename-preview h2 { margin: 0.6rem 0 0.3rem; font-size: 0.95rem; overflow-wrap: anywhere; }
+.rename-preview ul { max-block-size: 22dvh; overflow: auto; margin: 0.3rem 0; padding-inline-start: 1.5rem; }
+.rename-preview del, .rename-preview ins { display: block; white-space: pre-wrap; overflow-wrap: anywhere; font-family: monospace; }
+.rename-preview del { background: #fff0f3; }
+.rename-preview ins { background: #e6f4ea; }
 .tabs-bar { position: relative; z-index: 1; display: flex; align-items: flex-end; }
 .tabs { display: flex; flex: 1 1 0; min-inline-size: 0; gap: 0.25rem; overflow-x: auto; padding: 0.3rem 0.35rem 0 0; }
 .tabs button { flex: 0 0 auto; border: 1px solid var(--border); border-radius: 0.42rem 0.42rem 0 0; color: var(--muted); background: var(--page); padding: 0.45rem 0.75rem; font: 630 0.85rem system-ui, sans-serif; cursor: pointer; }

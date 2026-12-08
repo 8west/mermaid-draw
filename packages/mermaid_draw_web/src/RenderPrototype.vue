@@ -3,16 +3,16 @@ import { CaptureUpdateAction, Excalidraw, convertToExcalidrawElements, newElemen
 import type { ExcalidrawElement, ExcalidrawLinearElement, ExcalidrawTextElement } from '@excalidraw/excalidraw/element/types';
 import type { AppState, BinaryFiles, ExcalidrawImperativeAPI, ExcalidrawInitialDataState } from '@excalidraw/excalidraw/types';
 import '@excalidraw/excalidraw/index.css';
-import { parseMermaidToExcalidraw } from '@excalidraw/mermaid-to-excalidraw';
 import { createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { readCanvasExtras, remapCanvasReferences, writeCanvasExtras } from '@mermaid-draw/core/canvas-extras';
+import { remapCanvasReferences, writeCanvasExtras } from '@mermaid-draw/core/canvas-extras';
 import { mappedStyleOnly, readMappedDiagram } from '@mermaid-draw/core/mapped-diagram';
 import {
-  ARCHITECT_ROUGHNESS, appearanceOverrides, chooseNodeId, getArrowLayout, getRelationshipSyntax, isSimpleLabel, normalizeArrowPoints, readFlowchart, removeNodes,
-  removeRelationship, renameNewNode, restorePositions, writeArrow, writeLabel, writeNodeStyle, writePosition, writeRelationship,
+  ARCHITECT_ROUGHNESS, appearanceOverrides, chooseNodeId, getArrowLayout, getRelationshipSyntax, isSimpleLabel, normalizeArrowPoints, removeNodes,
+  removeRelationship, renameNewNode, writeArrow, writeLabel, writeNodeStyle, writePosition, writeRelationship,
 } from '@mermaid-draw/core/flowchart';
+import { loadFlowchartScene } from './flowchartScene.ts';
 
 /**
  * `initialSource` seeds the canvas. A later value that differs from the canvas's current source is applied
@@ -148,19 +148,9 @@ async function applySource() {
       status.value = 'Source applied.';
       return;
     }
-    const extras = readCanvasExtras(input);
-    const diagram = readFlowchart(input);
-    const parsed = diagram.nodeIds.size ? await parseMermaidToExcalidraw(extras.mermaid) : undefined;
+    const { extras, diagram, converted, scene, files: sceneFiles } = await loadFlowchartScene(input);
     if (!canvasHost.value || run !== applyRun) return;
-    const converted = parsed ? convertToExcalidrawElements(parsed.elements, { regenerateIds: false }) : [];
-    let scene = restorePositions(converted, diagram);
     const next = new Map(scene.filter(({ id }) => diagram.nodeIds.has(id)).map((element) => [element.id, nodeSnapshot(element)]));
-    if (next.size !== diagram.nodeIds.size) throw new Error('Converter did not preserve all Mermaid node IDs.');
-    const ids = new Set(scene.map(({ id }) => id));
-    for (const element of extras.elements) {
-      if (ids.has(element.id)) throw new Error(`Duplicate canvas element ID: ${element.id}.`);
-      ids.add(element.id);
-    }
 
     // The converter cannot populate reverse bindings for arrows stored in the separate comment.
     const extraBindings = new Map<string, { id: string; type: 'arrow' }[]>();
@@ -170,11 +160,10 @@ async function applySource() {
         if (id) extraBindings.set(id, [...(extraBindings.get(id) ?? []), { id: element.id, type: 'arrow' }]);
       }
     }
-    scene = scene.map((element) => {
+    const boundScene = scene.map((element) => {
       const bindings = extraBindings.get(element.id);
       return bindings ? { ...element, boundElements: [...(element.boundElements ?? []), ...bindings] } : element;
     }).concat(extras.elements);
-    const sceneFiles = { ...parsed?.files, ...extras.files };
     // A source update can arrive before the first scene has mounted.
     const mounted = editor ? await canvasApi : undefined;
     if (run !== applyRun) return;
@@ -186,27 +175,27 @@ async function applySource() {
     // The converter emits each subgraph heading as a separate `${id}__title` shape.
     subgraphTitleOwners = new Map([...diagram.subgraphIds].map((id) => [`${id}__title`, id]));
     subgraphTitleNodes = new Map();
-    for (const element of scene) {
+    for (const element of boundScene) {
       if (element.type === 'rectangle' && subgraphTitleOwners.has(element.id)) {
         subgraphTitleNodes.set(element.id, nodeSnapshot(element));
       }
     }
     unnamedNodes.clear();
     canvasExtrasBaseline = writeCanvasExtras('', extras.elements, extras.files);
-    labels = new Map(scene.flatMap((element) =>
+    labels = new Map(boundScene.flatMap((element) =>
       element.type === 'text' && element.containerId && nodes.has(element.containerId)
         ? [[element.containerId, element.originalText]]
         : [],
     ));
     edgeEndpoints = new Map();
-    const byId = new Map(scene.map((element) => [element.id, element]));
+    const byId = new Map(boundScene.map((element) => [element.id, element]));
     for (const element of converted) {
       if (element.type !== 'arrow' || !element.startBinding || !element.endBinding) continue;
       const arrow = byId.get(element.id);
       if (arrow?.type !== 'arrow') continue;
       const { elementId: start } = element.startBinding;
       const { elementId: end } = element.endBinding;
-      const label = scene.find((candidate) => candidate.type === 'text' && candidate.containerId === arrow.id);
+      const label = boundScene.find((candidate) => candidate.type === 'text' && candidate.containerId === arrow.id);
       edgeEndpoints.set(arrow.id, {
         start, end, sourceEndpoints: [start, end], label: label?.type === 'text' ? label.originalText : '',
         startHead: Boolean(arrow.startArrowhead), endHead: Boolean(arrow.endArrowhead),
@@ -215,11 +204,11 @@ async function applySource() {
     }
     if (mounted) {
       if (Object.keys(sceneFiles).length) mounted.addFiles(Object.values(sceneFiles));
-      mounted.updateScene({ elements: scene, captureUpdate: CaptureUpdateAction.NEVER });
+      mounted.updateScene({ elements: boundScene, captureUpdate: CaptureUpdateAction.NEVER });
     } else {
       editor = createRoot(canvasHost.value);
       renderEditor({
-        elements: scene, files: sceneFiles, scrollToContent: true,
+        elements: boundScene, files: sceneFiles, scrollToContent: true,
         appState: { currentItemRoughness: ARCHITECT_ROUGHNESS },
       });
     }
@@ -227,7 +216,7 @@ async function applySource() {
     await nextTick();
     if (run !== applyRun) return;
     // Later applies come from source edits; keep the user's viewport.
-    if (!mounted && scene.length) api?.scrollToContent(scene);
+    if (!mounted && boundScene.length) api?.scrollToContent(boundScene);
     applied.value = diagram.source;
     status.value = `Source applied. ${nodes.size} nodes.${diagram.repairs.length ? ` Repaired metadata: ${diagram.repairs.join('; ')}.` : ''}`;
   } catch (failure) {

@@ -12,6 +12,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function parsePayload(json: string) {
+  let payload: unknown;
+  try { payload = JSON.parse(json); } catch { throw new Error('Invalid Excalidraw comment JSON.'); }
+  if (!isRecord(payload) || !Array.isArray(payload.elements) || !isRecord(payload.files)
+    || !payload.elements.every((item) => isRecord(item) && typeof item.id === 'string'
+      && typeof item.type === 'string' && types.has(item.type)
+      && [item.x, item.y, item.width, item.height].every(Number.isFinite))) {
+    throw new Error('Invalid Excalidraw comment elements or files.');
+  }
+  if (!Object.values(payload.files).every((file) => isRecord(file)
+    && typeof file.id === 'string' && typeof file.dataURL === 'string' && /^data:image\//i.test(file.dataURL))) {
+    throw new Error('Excalidraw image data must be embedded in the document.');
+  }
+  return { payload, elements: payload.elements, files: payload.files as BinaryFiles };
+}
+
 /** Separate editor-only data before passing Mermaid text to the converter. */
 export function readCanvasExtras(source: string) {
   let elements: ExcalidrawElement[] = [];
@@ -22,23 +38,33 @@ export function readCanvasExtras(source: string) {
     if (!match) return true;
     if (found) throw new Error('Use only one document-level Excalidraw comment.');
     found = true;
-    let payload: unknown;
-    try { payload = JSON.parse(match[1] ?? ''); } catch { throw new Error('Invalid Excalidraw comment JSON.'); }
-    if (!isRecord(payload) || !Array.isArray(payload.elements) || !isRecord(payload.files)
-      || !payload.elements.every((item) => isRecord(item) && typeof item.id === 'string'
-        && typeof item.type === 'string' && types.has(item.type)
-        && [item.x, item.y, item.width, item.height].every(Number.isFinite))) {
-      throw new Error('Invalid Excalidraw comment elements or files.');
-    }
-    if (!Object.values(payload.files).every((file) => isRecord(file)
-      && typeof file.id === 'string' && typeof file.dataURL === 'string' && /^data:image\//i.test(file.dataURL))) {
-      throw new Error('Excalidraw image data must be embedded in the document.');
-    }
-    elements = restoreElements(payload.elements, null).filter((element) => !element.isDeleted);
-    files = payload.files as BinaryFiles;
+    const stored = parsePayload(match[1] ?? '');
+    elements = restoreElements(stored.elements, null).filter((element) => !element.isDeleted);
+    files = stored.files;
     return false;
   }).join('\n');
   return { mermaid, elements, files };
+}
+
+/** Update stored bindings without letting scene restoration normalize unrelated JSON fields. */
+export function renameCanvasNodeBindings(source: string, before: string, after: string): string {
+  return source.split('\n').map((line) => {
+    const match = line.match(directive);
+    if (!match) return line;
+    const { payload, elements } = parsePayload(match[1] ?? '');
+    let changed = false;
+    for (const element of elements) {
+      if (element.id === after) throw new Error(`The ID ${after} belongs to a canvas-only element.`);
+      if (element.type !== 'arrow' && element.type !== 'line') continue;
+      for (const binding of [element.startBinding, element.endBinding]) {
+        if (isRecord(binding) && binding.elementId === before) {
+          binding.elementId = after;
+          changed = true;
+        }
+      }
+    }
+    return changed ? line.slice(0, line.length - match[1].length) + JSON.stringify(payload) : line;
+  }).join('\n');
 }
 
 /** Persist only live editor-only objects and the image files they reference. */

@@ -64,8 +64,8 @@ test('each class note accepts repeated drags and style choices, downloads, reope
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-    page.setDefaultTimeout(2500);
     await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    page.setDefaultTimeout(2500);
     const file = examplePath('class');
     const originalBytes = readFileSync(file, 'utf8');
     const original = originalBytes.replace(/\r\n/g, '\n');
