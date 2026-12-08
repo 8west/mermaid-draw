@@ -11,7 +11,7 @@ VS Code discovers the bundled `SKILL.md` through the extension's `chatSkills` co
 WebMCP is experimental. Use a compatible browser with a WebMCP-capable agent or testing client. For local testing, enable **WebMCP for testing** in Chrome or Edge, restart the browser, and run `pnpm dev` from the repository root. Open the local URL Vite prints. A hosted deployment can use its browser's origin trial. The browser must expose `document.modelContext.registerTool()` before the editor shows the **WebMCP** control. [Chrome setup](https://developer.chrome.com/docs/ai/webmcp#local-webmcp) · [Edge setup](https://learn.microsoft.com/microsoft-edge/web-ai/webmcp)
 
 1. Open a file and expand **WebMCP** above the diagram tabs.
-2. Select **Enable WebMCP** to let an agent list and switch diagram tabs. For diagnostics or a rename preview, select the diagram tab yourself and choose **Share active diagram**. Switching tabs keeps the existing share until you change it.
+2. Select **Enable WebMCP** to let an agent list and switch diagram tabs. For diagnostics or a rename preview, select the diagram tab yourself and choose **Share active diagram**. Use the diagram ID shown next to the shared title in tool calls. IDs may differ from tab positions. Switching tabs keeps the existing share until you change it.
 3. Ask the agent to read diagnostics or preview a flowchart node ID rename. It can use the IDs you give it. Review the changed lines under **WebMCP** and choose **Apply rename** or **Dismiss preview**.
 4. Use **Download** to save the edited file. **Stop sharing diagram** revokes diagram details. **Disable WebMCP** or opening another file revokes all MermaidDraw tools for the session.
 

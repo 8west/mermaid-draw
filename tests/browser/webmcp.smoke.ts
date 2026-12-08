@@ -66,6 +66,11 @@ test('native WebMCP tools require opt-in and preview a scoped rename before a us
     await call('select_diagram', { diagramId: target.id });
     assert.equal(await tab(slot.title).getAttribute('aria-selected'), 'true');
     await button('Share active diagram').click();
+    assert.notEqual(target.id, 1, 'opening a file replaces the sample diagram that used ID 1');
+    const wrongId = await call('preview_node_rename', { diagramId: 1, oldId: 'Start', newId: 'ReceiveOrder' });
+    assert.match(wrongId.error ?? '', /Diagram ID 1 is unavailable/);
+    assert.match(wrongId.error ?? '', new RegExp(`shared diagram uses ID ${target.id}\\b`));
+    await page.getByRole('status').filter({ hasText: `Sharing ${slot.title} with diagram ID ${target.id}.` }).waitFor();
     assert.match((await call('get_diagnostics', { diagramId: other.id })).error ?? '', /share this diagram/);
     assert.equal((await call('list_diagrams')).diagrams?.find(({ id }) => id === target.id)?.shared, true);
     await page.getByRole('tabpanel', { name: slot.title }).locator('.excalidraw').waitFor();
@@ -100,7 +105,7 @@ test('native WebMCP tools require opt-in and preview a scoped rename before a us
     // Excalidraw may normalize element versions on canvas mount. Everything outside its payload stays exact.
     assert.equal(downloaded.replace(comment, '%% excalidraw'),
       original.save(new Map([[slot.id, expected]])).replace(comment, '%% excalidraw'));
-    assert.match((await call('get_diagnostics', { diagramId: target.id })).error ?? '', /share this diagram/);
+    assert.match((await call('get_diagnostics', { diagramId: target.id })).error ?? '', /Diagram ID \d+ is unavailable/);
     await button('Disable WebMCP').click();
     assert.equal(await toolCount(), 0);
     await button('Enable WebMCP').click();

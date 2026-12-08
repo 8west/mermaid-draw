@@ -83,8 +83,12 @@ onBeforeUnmount(stopWebMcp);
 
 function sharedDiagram(id: number) {
   const slot = sharedSlot.value;
-  if (!slot || slot.key !== id) throw new Error('Ask the user to share this diagram in MermaidDraw.');
-  return slot;
+  if (slot?.key === id) return slot;
+  if (!slots.value.some(({ key }) => key === id)) {
+    const share = slot ? ` The shared diagram uses ID ${slot.key}.` : '';
+    throw new Error(`Diagram ID ${id} is unavailable.${share} Run mermaid_draw_list_diagrams for current IDs.`);
+  }
+  throw new Error('Ask the user to share this diagram in MermaidDraw.');
 }
 
 async function previewNodeRename(id: number, before: string, after: string, signal?: AbortSignal) {
@@ -321,7 +325,9 @@ function download() {
             </div>
             <p v-if="webMcpState === 'starting'" role="status">Registering WebMCP tools…</p>
             <p v-else-if="webMcpState === 'error'" role="alert">The browser could not register MermaidDraw tools.</p>
-            <p v-else-if="sharedSlot" role="status">Sharing <strong>{{ sharedSlot.diagram.title }}</strong>.</p>
+            <p v-else-if="webMcpState === 'on'" role="status">
+              <template v-if="sharedSlot">Sharing <strong>{{ sharedSlot.diagram.title }}</strong> with diagram ID <code>{{ sharedSlot.key }}</code>.</template>
+            </p>
             <section v-if="renamePreview" aria-labelledby="rename-preview-title" class="rename-preview">
               <h2 id="rename-preview-title">Rename {{ renamePreview.before }} to {{ renamePreview.after }} in {{ sharedSlot?.diagram.title }}</h2>
               <ul>
