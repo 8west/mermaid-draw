@@ -27,6 +27,77 @@ function fixture(type: string, title: string) {
   return { document, original, diagram, mapping, scene: sceneOf(mapping) };
 }
 
+test('quadrant point drags write normalized coordinates and preserve neighboring source', () => {
+  const { mapping, scene, document, original, diagram } = fixture('quadrant', 'Impact and effort');
+  const label = scene.find(({ originalText }) => originalText === 'Caching')!;
+  const id = label.id.replace(/:label$/, '');
+  assert.equal(mapping.update(scene, scene), diagram.source);
+  const moved = scene.map((element) => element.id === id ? { ...element, x: element.x + 220, y: element.y - 220 }
+    : element.id === label.id ? { ...element, originalText: 'Cache: service' } : element);
+  const updated = mapping.update(scene, moved);
+  assert.equal(updated, diagram.source.replace('Caching: [0.25, 0.25]', '"Cache: service": [0.75, 0.75]'));
+  const saved = document.save(new Map([[diagram.id, updated]]));
+  assert.equal(saved, original.replace(diagram.source, updated));
+  const reopened = readMappedDiagram(exampleNamed(openDocument(document.name, saved), diagram.title).source)!;
+  const point = sceneOf(reopened).find((element) => element.id === id)!;
+  assert.deepEqual([point.x, point.y], [323, 103]);
+  assert.equal(resetDiagramFormatting(updated, diagram.source), updated);
+  const clamped = mapping.update(scene, scene.map((element) => element.id === id
+    ? { ...element, x: element.x - 1000, y: element.y - 1000 } : element));
+  assert.match(clamped, /Caching: \[0, 1\]/);
+});
+
+test('block swaps keep native spans, nested declarations, links, and surrounding Markdown', () => {
+  const { mapping, scene, document, original, diagram } = fixture('block', 'Service grid');
+  const [api, worker, backend, store] = ['api', 'worker', 'backend', 'store'].map((name) =>
+    mapping.elements.find((element) => element.id === `block:${name}` && element.type === 'rectangle')!);
+  const center = (box: typeof api) => ({ x: box.x + box.width! / 2, y: box.y + box.height! / 2 });
+  const requests = scene.find(({ originalText }) => originalText === 'requests')!;
+  const changed = scene.map((element) => {
+    const target = element.id === api.id ? [api, worker] : element.id === backend.id ? [backend, store] : undefined;
+    if (target) {
+      const [from, to] = target.map(center);
+      return { ...element, x: element.x + to.x - from.x, y: element.y + to.y - from.y };
+    }
+    if (element.id === requests.id) return { ...element, originalText: 'calls' };
+    return element.id === 'block:api:label' ? { ...element, originalText: 'Public API' } : element;
+  });
+  const updated = mapping.update(scene, changed);
+  const expected = diagram.source.replace('api["API"] worker["Worker"]', 'worker["Worker"] api["Public API"]')
+    .replace(/(    block:backend:[\s\S]+?    end)\n(    store\["Database"\])/, '$2\n$1').replace('"requests"', '"calls"');
+  assert.equal(updated, expected);
+  const saved = document.save(new Map([[diagram.id, updated]]));
+  assert.equal(saved, original.replace(diagram.source, expected));
+  const reopened = readMappedDiagram(exampleNamed(openDocument(document.name, saved), diagram.title).source)!;
+  assert.deepEqual(reopened.elements.filter(({ type }) => type === 'arrow').map(({ start, end }) => [start?.id, end?.id]),
+    [['block:entry', 'block:api'], ['block:api', 'block:store'], ['block:worker', 'block:store']]);
+  assert.equal(resetDiagramFormatting(updated, diagram.source), updated);
+  assert.equal(mapping.update(scene, scene.map((element) => element.id === api.id
+    ? { ...element, x: element.x + 2000 } : element)), diagram.source);
+});
+
+test('a composite can replace an inline block without changing its scope', () => {
+  const source = 'block-beta\n    columns 3\n    a b c\n    block:group:2\n        child\n    end\n';
+  const mapping = readMappedDiagram(source)!;
+  const scene = sceneOf(mapping);
+  const group = mapping.elements.find((element) => element.type === 'rectangle' && element.id === 'block:group')!;
+  const b = mapping.elements.find((element) => element.type === 'rectangle' && element.id === 'block:b')!;
+  const updated = mapping.update(scene, scene.map((element) => element.id === group.id
+    ? { ...element, x: b.x + (b.width! - group.width!) / 2, y: b.y + (b.height! - group.height!) / 2 } : element));
+  assert.match(updated, /a\s*\n +block:group:2\n +child\n +end\s*\n +c\n +b/);
+});
+
+test('unsupported chart and grid statements keep the whole diagram read-only', () => {
+  for (const source of [
+    'quadrantChart\nTask: [0.3, 1.1]\n',
+    'quadrantChart\nTask: [0.3, 0.4]:::hot\n',
+    'block\nblock:backend\n    A\n',
+    'block\nA\nA --> missing\n',
+    'block\nA B A\n',
+    'block\nA B\nstyle A fill:#fff\n',
+  ]) assert.equal(readMappedDiagram(source), undefined, source);
+});
+
 test('sequence canvas edits preserve IDs and operators, and reorder by source statement rather than label', () => {
   const { mapping, scene, document, original, diagram } = fixture('sequence', 'Message order and notes');
   const noteLabel = scene.find(({ originalText }) => originalText === 'Checkout')!;

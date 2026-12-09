@@ -222,6 +222,96 @@ test('renaming an entity attribute on the canvas preserves its key and comment a
   }
 });
 
+test('ER relationship label and stroke edits survive download and reopen, and reset keeps the native relationship', { timeout: 45_000 }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    page.setDefaultTimeout(7500);
+    const path = examplePath('entity-relationship');
+    const original = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+    const feature = 'Relationship labels and styling';
+    const example = (value: string) => exampleNamed(openDocument(path, value), feature).source;
+    const initial = example(original);
+    const open = page.getByLabel('Open Markdown or Mermaid file');
+    const tab = page.getByRole('tab', { name: feature, exact: true });
+    const canvas = page.getByRole('tabpanel').locator('.excalidraw');
+    const download = page.getByRole('button', { name: 'Download', exact: true }).and(page.locator(':enabled'));
+    const editor = canvas.locator('textarea:visible');
+    const reset = page.getByRole('button', { name: 'Reset styles' });
+    const save = async () => {
+      const [file] = await Promise.all([page.waitForEvent('download'), download.click()]);
+      return readFileSync((await file.path())!, 'utf8').replace(/\r\n/g, '\n');
+    };
+    const view = async (value: string) => {
+      const bounds = await canvas.boundingBox();
+      const mapping = readMappedDiagram(value);
+      assert.ok(bounds && mapping);
+      const boxes = mapping.elements.filter(({ type }) => type === 'rectangle');
+      const relationship = mapping.elements.find((element) => element.type === 'arrow' &&
+        element.start?.id === 'entity:Buyer%20account' && element.end?.id === 'entity:ORDER');
+      assert.ok(relationship?.type === 'arrow');
+      const end = relationship.points?.at(-1);
+      assert.ok(end);
+      const originX = bounds.x + bounds.width / 2 -
+        (Math.min(...boxes.map(({ x }) => x)) + Math.max(...boxes.map(({ x, width }) => x + width!))) / 2;
+      const originY = bounds.y + bounds.height / 2 -
+        (Math.min(...boxes.map(({ y }) => y)) + Math.max(...boxes.map(({ y, height }) => y + height!))) / 2;
+      const point = (fraction: number) => [originX + relationship.x + end[0] * fraction,
+        originY + relationship.y + end[1] * fraction] as const;
+      return { label: point(0.5), stroke: point(0.24), relationship };
+    };
+    const rename = async (point: readonly [number, number], before: string, after: string, color?: string) => {
+      await page.mouse.dblclick(...point);
+      assert.equal(await editor.inputValue(), before);
+      if (color) assert.equal(await editor.evaluate((element) => getComputedStyle(element).color), color);
+      await editor.fill(after);
+      await page.keyboard.press('Escape');
+      await editor.waitFor({ state: 'hidden' });
+    };
+
+    await open.setInputFiles(path);
+    await tab.click();
+    await download.waitFor();
+    const before = await view(initial);
+    await rename(before.label, 'places', 'places an order');
+    await page.mouse.click(...before.stroke);
+    await canvas.getByRole('group', { name: 'Stroke width', exact: true }).locator('[title="Extra bold"]').click();
+    await canvas.getByRole('group', { name: 'Stroke style', exact: true }).locator('[title="Dotted"]').click();
+    await canvas.getByTestId('color-top-pick-#e03131').click();
+
+    const exported = await save();
+    const styled = example(exported);
+    assert.match(styled, /"Buyer account" \|\|\.\.o\{ ORDER : "places an order"\n\s*%% graph-transition-style /);
+    assert.equal(styled.replace(/^\s*%% graph-transition-style .+\n/gm, ''), initial.replace(' : "places"', ' : "places an order"'));
+    assert.equal(styled.match(/%% graph-transition-style/g)?.length, 1);
+    assert.equal(exported, original.replace(initial, styled));
+    await open.setInputFiles({ name: 'reopened-relationships.md', mimeType: 'text/markdown', buffer: Buffer.from(exported) });
+    await page.getByRole('heading', { name: 'reopened-relationships.md', exact: true }).waitFor();
+    await tab.click();
+    await download.waitFor();
+    const reopened = await view(styled);
+    assert.deepEqual([reopened.relationship.strokeColor, reopened.relationship.strokeWidth, reopened.relationship.strokeStyle],
+      ['#e03131', 4, 'dotted']);
+    assert.deepEqual([reopened.relationship.startArrowhead, reopened.relationship.endArrowhead],
+      [before.relationship.startArrowhead, before.relationship.endArrowhead]);
+    await rename(reopened.label, 'places an order', 'submits an order', 'rgb(224, 49, 49)');
+    assert.equal(example(await save()), styled.replace(' : "places an order"', ' : "submits an order"'));
+
+    await reset.click();
+    const resetDocument = await save();
+    const unstyled = resetDiagramFormatting(initial, initial).replace(' : "places"', ' : "submits an order"');
+    assert.equal(resetDocument, original.replace(initial, unstyled));
+    const afterReset = await view(example(resetDocument));
+    assert.equal(afterReset.relationship.strokeStyle, 'dashed');
+    await page.mouse.dblclick(...afterReset.label);
+    assert.equal(await editor.inputValue(), 'submits an order');
+    assert.notEqual(await editor.evaluate((element) => getComputedStyle(element).color), 'rgb(224, 49, 49)');
+  } finally {
+    await browser.close();
+  }
+});
+
 test('C4 fields edit on canvas and survive source sync', { timeout: 20_000 }, async () => {
   const browser = await chromium.launch();
   try {

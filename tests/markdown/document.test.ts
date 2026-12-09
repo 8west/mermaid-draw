@@ -10,6 +10,7 @@ for (const [type, header] of Object.entries({
   flowchart: /^(?:flowchart|graph)\b/, sequence: /^sequenceDiagram$/, class: /^classDiagram$/,
   state: /^stateDiagram(?:-v2)?$/, 'entity-relationship': /^erDiagram$/, requirement: /^requirementDiagram$/,
   c4: /^C4(?:Context|Container|Component|Dynamic|Deployment)$/,
+  quadrant: /^quadrantChart$/, block: /^block(?:-beta)?$/,
 })) {
   test(`every ${type} example opens as a named editable diagram`, () => {
     const path = examplePath(type);

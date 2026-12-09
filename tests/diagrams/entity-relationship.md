@@ -56,3 +56,19 @@ erDiagram
 Drag Buyer account into Support. Channel should stay in Sales, with the original relationship, bend, and cardinalities between them.
 
 Reopen the original example and drag the Sales border so the whole box fits inside Support, to the right of Agent. Buyer account, Channel, and their connector bend should move with Sales. Download and reopen the diagram, then reset styles and check that Sales stays nested under Support.
+
+## Relationship labels and styling
+
+```mermaid
+erDiagram
+    direction LR
+    "Buyer account" ||..o{ ORDER : "places"
+    %% graph-route [[254,24]]
+    ORDER ||--|{ LINE_ITEM : contains
+    %% Keep this unrelated comment.
+%% graph-layout entity:Buyer%20account 0 0
+%% graph-layout entity:ORDER 350 0
+%% graph-layout entity:LINE_ITEM 700 0
+```
+
+Double-click **places** to edit the relationship label. Select the connector and change its stroke color, width, or pattern. Download and reopen to check the edited label, stroke, and saved route. **Reset styles** should restore the original dashed connector while retaining the edited label, its cardinalities, and the neighboring relationship.

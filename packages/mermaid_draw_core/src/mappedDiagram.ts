@@ -1,10 +1,12 @@
 import type { convertToExcalidrawElements } from '@excalidraw/excalidraw';
 import type { Arrowhead, ExcalidrawElement, ExcalidrawTextElement } from '@excalidraw/excalidraw/element/types';
+import { readBlockDiagram } from './blockDiagram.ts';
 import { readC4Diagram } from './c4Diagram.ts';
 import { readGraphDiagram } from './graphDiagram.ts';
+import { readQuadrantDiagram } from './quadrantDiagram.ts';
 import { changedConnectorStyle, isConnectorStyle, readConnectorStyle, writeConnectorStyle, type ConnectorAppearance, type ConnectorStyle } from './connectorStyle.ts';
 
-type Skeleton = NonNullable<Parameters<typeof convertToExcalidrawElements>[0]>[number];
+export type Skeleton = NonNullable<Parameters<typeof convertToExcalidrawElements>[0]>[number];
 type Point = { x: number; y: number };
 type Colors = { strokeColor?: string; backgroundColor?: string };
 type CanvasElement = Point & Colors & ConnectorAppearance & {
@@ -151,7 +153,7 @@ function segment(id: string, start: Point, end: Point, options: {
   };
 }
 
-type Edit = {
+export type Edit = {
   label(id: string, before: string, validate?: (value: string) => boolean, optional?: boolean): string;
   coordinate(id: string, axis: keyof Point): number;
   movement(id: string, axis: keyof Point): number;
@@ -760,6 +762,17 @@ export function readMappedDiagram(source: string): (ReturnType<typeof mapping> &
   const lines = source.split('\n');
   const header = diagramHeader(lines);
   switch (lines[header]?.trim()) {
+    case 'quadrantChart': {
+      const diagram = readQuadrantDiagram(lines, header);
+      if (diagram) return mapping(source, diagram.elements, diagram.rewrite);
+      break;
+    }
+    case 'block':
+    case 'block-beta': {
+      const diagram = readBlockDiagram(source, lines, header);
+      if (diagram) return mapping(source, diagram.elements, diagram.rewrite);
+      break;
+    }
     case 'C4Context':
     case 'C4Container':
     case 'C4Component':
