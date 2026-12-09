@@ -53,3 +53,42 @@ sequenceDiagram
 ```
 
 Each activation draws a narrow locked bar on the server lifeline. Edit a message label and check that `activate`, `deactivate`, `+`, and `-` stay in source. Reorder messages and check the activation lines follow their message; a reorder that leaves an activation unbalanced is rejected. Compare with [Mermaid: Activations](https://mermaid.js.org/syntax/sequenceDiagram.html#activations).
+
+## Loops
+
+```mermaid
+sequenceDiagram
+    Alice->John: Hello John, how are you?
+    loop Every minute
+        John-->Alice: Great!
+    end
+```
+
+Check that the frame contains only the reply and that both connectors have plain ends. Edit the loop label and compare with [Mermaid: Loops](https://mermaid.js.org/syntax/sequenceDiagram.html#loops).
+
+## Nested loop and alternatives
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Service
+    loop Retry request
+        C->>S: Send request
+        %% Keep this comment in the loop
+        S-->>C: Acknowledge
+        alt Service is ready
+            C->>S: Get result
+            activate S
+            S-->>C: Return result
+            deactivate S
+        else Try again
+            S-->>C: Retry later
+        else Give up
+            Note over C,S: Contact support
+        end
+        C->>S: Record attempt
+    end
+    S-->>C: Finish
+```
+
+Edit a condition and drag **Acknowledge** above **Send request**. Try dragging **Retry later** above its `else` divider. It should stay in its branch. Download and reopen to check the edited text, message order, nested frame, and branch dividers. Compare the branch syntax with [Mermaid: Alt](https://mermaid.js.org/syntax/sequenceDiagram.html#alt).

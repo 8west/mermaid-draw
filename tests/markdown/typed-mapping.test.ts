@@ -151,6 +151,74 @@ test('sequence row colors and exact positions follow the statement when reordere
     '    C->>S: Place order\n    Note over C,S: Checkout', '    Note over C,S: Checkout\n    C->>S: Place order'));
 });
 
+test('a loop frame contains the official example’s reply and preserves its headless operators', () => {
+  const { mapping, scene, diagram } = fixture('sequence', 'Loops');
+  const frame = mapping.elements.find((element) => element.type === 'rectangle' && element.id?.startsWith('fragment:'));
+  const [outside, inside] = mapping.elements.filter(({ type }) => type === 'arrow');
+  assert.ok(frame?.type === 'rectangle' && frame.locked);
+  assert.ok(outside.y < frame.y && inside.y > frame.y && inside.y < frame.y + frame.height);
+  assert.equal(outside.endArrowhead, null);
+  assert.equal(inside.endArrowhead, null);
+  assert.equal(inside.strokeStyle, 'dashed');
+  assert.equal(mapping.update(scene, scene), diagram.source);
+});
+
+test('nested sequence fragments retain branches, labels and formatting through reordering and export', () => {
+  const { mapping, scene, document, original, diagram } = fixture('sequence', 'Nested loop and alternatives');
+  const frames = mapping.elements.filter((element) => element.type === 'rectangle' && element.id?.startsWith('fragment:'));
+  const [outer, inner] = [...frames].sort((a, b) => a.y - b.y);
+  assert.equal(frames.length, 2);
+  assert.ok(outer.y < inner.y && outer.x < inner.x);
+  assert.ok(inner.x + inner.width < outer.x + outer.width && inner.y + inner.height < outer.y + outer.height);
+  const dividers = mapping.elements.filter((element) => element.type === 'line' && element.id?.startsWith('fragment:'));
+  assert.equal(dividers.length, 2);
+  assert.ok(dividers.every(({ strokeStyle, locked }) => strokeStyle === 'dashed' && locked));
+
+  const arrow = (label: string) => mapping.elements.find((element) => element.type === 'arrow' && element.label?.text === label)!;
+  const acknowledge = arrow('Acknowledge');
+  const retry = arrow('Retry later');
+  const edited = mapping.update(scene, scene.map((element) => {
+    if (element.id === acknowledge.id) return { ...element, y: -100, strokeColor: '#1971c2' };
+    if (element.id === retry.id) return { ...element, y: -100 };
+    if (element.originalText === 'Retry request') return { ...element, originalText: 'Retry checkout' };
+    if (element.originalText === 'Service is ready') return { ...element, originalText: 'Result is ready' };
+    if (element.originalText === 'Try again') return { ...element, originalText: 'Retry allowed' };
+    if (element.originalText === 'Retry later') return { ...element, originalText: 'Retry soon' };
+    return element;
+  }));
+  assert.match(edited, /loop Retry checkout\s+S-->>C: Acknowledge\s+%% sequence-layout row/);
+  assert.match(edited, /%% keep this comment in the loop\s+C->>S: Send request\s+%% sequence-layout row/i);
+  assert.match(edited, /alt Result is ready\s+C->>S: Get result[\s\S]+else Retry allowed\s+S-->>C: Retry soon[\s\S]+else Give up\s+Note over C,S: Contact support\s+end\s+C->>S: Record attempt\s+end\s+S-->>C: Finish/);
+  assert.match(edited, /C->>S: Get result\s+activate S\s+S-->>C: Return result\s+deactivate S/);
+  assert.equal(document.save(new Map([[diagram.id, edited]])), original.replace(diagram.source, edited));
+  const reopened = readMappedDiagram(edited)!;
+  const moved = reopened.elements.find((element) => element.type === 'arrow' && element.label?.text === 'Acknowledge')!;
+  const movedRetry = reopened.elements.find((element) => element.type === 'arrow' && element.label?.text === 'Retry soon')!;
+  assert.ok(moved.y > outer.y && moved.y < inner.y);
+  assert.equal(moved.strokeColor, '#1971c2');
+  assert.ok(movedRetry.y > dividers[0].y && movedRetry.y < dividers[1].y);
+  const activation = reopened.elements.find(({ id }) => id === 'activation:0');
+  assert.ok(activation?.type === 'rectangle' && activation.locked && activation.y < dividers[0].y);
+  const reset = resetDiagramFormatting(edited, diagram.source);
+  assert.doesNotMatch(reset, /%% (?:sequence-layout|sequence-style|graph-transition-style)/);
+  assert.match(reset, /loop Retry checkout\s+S-->>C: Acknowledge[\s\S]+else Retry allowed\s+S-->>C: Retry soon/);
+});
+
+test('unlabelled branches and empty fragments survive edits and malformed delimiters are rejected', () => {
+  const source = 'sequenceDiagram\nalt Ready\nA->>B: Go\nelse\nloop Check again\nend\nend\n';
+  const mapping = readMappedDiagram(source);
+  assert.ok(mapping);
+  const before = sceneOf(mapping);
+  const message = mapping.elements.find(({ type }) => type === 'arrow');
+  assert.ok(message);
+  const after = before.map((element) => ({ ...element, isDeleted: element.id === message.id }));
+  assert.equal(mapping.update(before, after), source.replace('A->>B: Go\n', ''));
+  for (const body of ['else Tomorrow', 'loop Retry', 'end', 'loop Again\nelse Wrong\nend',
+    'alt Outer\nloop Inner\nelse Wrong\nend\nend', 'alt A\nend\nelse B', 'opt Unsupported\nend']) {
+    assert.equal(readMappedDiagram(`sequenceDiagram\n${body}\n`), undefined, body);
+  }
+});
+
 test('class canvas edits preserve composition and multiplicities, and moved classes reopen at their saved position', () => {
   const { mapping, scene, document, original, diagram } = fixture('class', 'Composition and members');
   const replacements = new Map([

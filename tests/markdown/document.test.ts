@@ -42,7 +42,7 @@ test('one Markdown export combines edits without touching the rest of the file',
 });
 
 test('unsupported blocks keep their document index and are preserved even when another block changes', () => {
-  const original = '## Overview\n\nSome prose.\n\n~~~mermaid\nsequenceDiagram\nloop Retry\nA->>B: Ping\nend\n~~~\n\n'
+  const original = '## Overview\n\nSome prose.\n\n~~~mermaid\nsequenceDiagram\nopt Retry\nA->>B: Ping\nend\n~~~\n\n'
     + '```mermaid\nflowchart LR\nA[Before]\n```\n';
   const document = openDocument('mixed.md', original);
   assert.deepEqual(document.diagrams.map(({ title, editable }) => [title, editable]), [

@@ -21,7 +21,7 @@ Open a standalone Mermaid file (`.mermaid`) or a Markdown document (`.md`, `.mar
 | Diagram | Canvas support |
 | --- | --- |
 | Flowchart | Move and resize nodes, edit labels and relationships, and change node styling. |
-| Sequence (partial) | Edit aliases, message labels (`->>` and `-->>`), and single-line notes. Change colors and drag explicit participants, actors, messages, and notes to exact positions. Dragging past another row changes source order; participant reordering requires all participants to be explicitly declared. Activations (`activate`/`deactivate` and `+`/`-` shorthand) draw read-only bars and move with their message; creating or editing them is source-only. Control fragments are not supported. |
+| Sequence (partial) | Edit aliases, message labels (`->>`, `-->>`, `->`, `-->`), single-line notes, and labels on `loop`, `alt`, and `else`. Change colors and positions. Drag rows past each other to reorder them within fragment boundaries. Participant reordering requires all participants to be explicitly declared. Activations (`activate`/`deactivate` and `+`/`-` shorthand) draw read-only bars and move with their message. |
 | Class (partial) | Edit class labels, existing members, relationship labels, and standalone or class-attached notes (including `<br>` line breaks). Move class boxes and change fill, outline, and text colors. Relationship lines, labels, and multiplicities follow class moves; their UML operators and multiplicities are preserved in source. Add classes or change relationship structure in source. |
 | State (partial) | Edit state and transition labels, move and color states, and style transition strokes. Add or delete states and transitions. Draw a dashed rectangle for a composite state and a dashed line inside it for a concurrent region. Drag existing states or connected selections into another composite/region or out to the root; see the limitations below. |
 | Entity relationship (partial) | Edit entity aliases, attributes, and relationship labels. Add, move, color, or delete entities; add or delete relationships. Draw a dashed rectangle for a subgraph. Drag an entity fully inside a subgraph to change its membership, or clear all subgraphs to move it to the root. Drag a subgraph's border to nest the whole group inside another subgraph. |
@@ -55,6 +55,8 @@ Other diagram types and blocks with unsupported syntax are shown as read-only so
 - Open Markdown files with multiple diagrams in separate tabs while preserving prose and unsupported diagram blocks.
 - Use the standalone web editor offline, or edit the same files in VS Code with live synchronization to the text document.
 - Use the experimental WebMCP tools to navigate the web editor and review flowchart node ID renames. In VS Code, use the bundled `/mermaid-draw` skill for metadata-aware source edits. See [Agent tools](docs/AgentTools.md).
+
+Sequence diagrams show `loop` and `alt` frames and dashed dividers for `else` branches. Double-click an existing condition label to edit it. Drag messages or notes past other rows in the same section to change their source order. The frame and divider positions follow the source, including nested fragments. Use **SOURCE** in the web editor or **Open Source Text** in VS Code to add or change fragment structure. [Sequence examples](tests/diagrams/sequence.md#nested-loop-and-alternatives)
 
 ## Quick start
 

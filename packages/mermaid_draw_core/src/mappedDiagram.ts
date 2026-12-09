@@ -16,6 +16,10 @@ type Statement = { line: number; id: string; text: string };
 type Participant = Statement & { actor: boolean };
 type Activation = { line: number; kind: 'activate' | 'deactivate'; id: string };
 type SequenceRow = Statement & { from: string; to: string; operator: string; note?: string; activations?: Activation[] };
+type TimedSequenceRow = SequenceRow & { defaultY: number };
+type SequenceRegion = { rows: TimedSequenceRow[]; minY: number; maxY: number };
+type FragmentMarker = Statement & { kind: 'loop' | 'alt' | 'else'; y: number };
+type SequenceFragment = { start: FragmentMarker; dividers: FragmentMarker[]; endY: number; depth: number };
 type ClassBox = Statement & { members: Statement[] };
 type Relationship = SequenceRow & { left?: string; right?: string };
 type FillStyle = 'solid' | 'hachure' | 'cross-hatch' | 'zigzag';
@@ -67,9 +71,10 @@ function readNoteFormatting(line?: string): NoteFormatting | undefined {
 
 const identifier = '[A-Za-z_][\\w-]*';
 const participantPattern = new RegExp(`^(participant|actor)\\s+(${identifier})(?:\\s+as\\s+(.+))?$`);
-const messagePattern = new RegExp(`^(${identifier}?)[ \\t]*(-->>|->>)([+-]?)[ \\t]*(${identifier})[ \\t]*:[ \\t]*(.+)$`);
+const messagePattern = new RegExp(`^(${identifier}?)[ \\t]*(-->>|->>|-->|->)([+-]?)[ \\t]*(${identifier})[ \\t]*:[ \\t]*(.+)$`);
 const activationPattern = new RegExp(`^(activate|deactivate)\\s+(${identifier})$`);
 const notePattern = new RegExp(`^Note\\s+(left of|right of|over)\\s+(${identifier})(?:\\s*,\\s*(${identifier}))?\\s*:\\s*(.+)$`, 'i');
+const fragmentPattern = /^(loop|alt|else)(?:[ \t]+(.+))?$/;
 const classPattern = new RegExp(`^class\\s+(${identifier})(?:\\["([^"\\]]+)"\\])?\\s*(\\{)?$`);
 const classNotePattern = new RegExp(`^note\\s+(?:for\\s+(${identifier})\\s+)?"([^"]+)"$`);
 const memberPattern = /^[+#~$()\w \t.,[\]<>?:-]+$/;
@@ -219,13 +224,24 @@ function mapping(source: string, elements: Skeleton[], rewrite: (edit: Edit) => 
 
 function readSequence(source: string, lines: string[], header: number) {
   const people = new Map<string, Participant>();
-  const rows: SequenceRow[] = [];
+  const rows: TimedSequenceRow[] = [];
   const positions = new Map<string, Point & { line: number }>();
   const styles = new Map<string, { line: number; colors: DiagramColors }>();
   const connectors = new Map<string, { line: number; style: ConnectorStyle }>();
+  const fragments: SequenceFragment[] = [];
+  const fragmentStack: Omit<SequenceFragment, 'endY'>[] = [];
+  let region: SequenceRegion = { rows: [], minY: -Infinity, maxY: Infinity };
+  const regions = [region];
+  let nextY = 100;
   let attached: string | undefined;
   const implicit = (id: string) => {
     if (!people.has(id)) people.set(id, { id, line: -1, text: id, actor: false });
+  };
+  const addRow = (row: SequenceRow) => {
+    const timed = { ...row, defaultY: nextY };
+    nextY += 70;
+    rows.push(timed);
+    region.rows.push(timed);
   };
   for (let line = header + 1; line < lines.length; line++) {
     const body = lines[line].trim();
@@ -253,16 +269,43 @@ function readSequence(source: string, lines: string[], header: number) {
     }
     attached = undefined;
     if (!body || body.startsWith('%%')) continue;
+    const fragment = body.match(fragmentPattern);
+    if (fragment || body === 'end') {
+      const owner = fragmentStack.at(-1);
+      const y = nextY - 14;
+      if (fragment) {
+        const kind = fragment[1] as FragmentMarker['kind'];
+        const text = fragment[2] ?? '';
+        if (text && !simpleText(text)) return undefined;
+        const marker = { line, id: `fragment:${line}`, kind, text, y };
+        if (kind === 'else') {
+          if (owner?.start.kind !== 'alt') return undefined;
+          owner.dividers.push(marker);
+        } else {
+          fragmentStack.push({ start: marker, dividers: [], depth: fragmentStack.length });
+        }
+      } else {
+        if (!owner) return undefined;
+        fragments.push({ ...owner, endY: y });
+        fragmentStack.pop();
+      }
+      // Structural markers reserve space and divide the rows into independent reorderable runs.
+      nextY += 70;
+      region.maxY = y - 48;
+      region = { rows: [], minY: y + 54, maxY: Infinity };
+      regions.push(region);
+      continue;
+    }
     const activation = body.match(activationPattern);
     if (activation) {
-      const last = rows.at(-1);
+      const last = region.rows.at(-1);
       if (!last) return undefined;
       implicit(activation[2]);
       (last.activations ??= []).push({ line, kind: activation[1] as Activation['kind'], id: activation[2] });
       continue;
     }
     const person = body.match(participantPattern);
-    if (person && !rows.length && !people.has(person[2]) && (!person[3] || simpleText(person[3]))) {
+    if (person && regions.length === 1 && !rows.length && !people.has(person[2]) && (!person[3] || simpleText(person[3]))) {
       const [, kind, id, alias] = person;
       people.set(id, { line, id, text: alias ?? id, actor: kind === 'actor' });
       attached = `participant:${id}`;
@@ -276,20 +319,20 @@ function readSequence(source: string, lines: string[], header: number) {
       implicit(to);
       const row: SequenceRow = { line, id: `row:${line}`, from, to, operator, text };
       if (marker) row.activations = [{ line, kind: marker === '+' ? 'activate' : 'deactivate', id: marker === '+' ? to : from }];
-      rows.push(row);
+      addRow(row);
     } else if (note && simpleText(note[4]) && (!note[3] || note[1].toLowerCase() === 'over')) {
       const [, direction, from, to = from, text] = note;
       implicit(from);
       implicit(to);
-      rows.push({ line, id: `row:${line}`, from, to, operator: '', note: direction.toLowerCase(), text });
+      addRow({ line, id: `row:${line}`, from, to, operator: '', note: direction.toLowerCase(), text });
     } else return undefined;
     attached = `row:${line}`;
   }
+  if (fragmentStack.length) return undefined;
   const participants = [...people.values()];
   const gap = Math.max(220, ...participants.map(({ text }) => textWidth(text) + 60), ...rows.map(({ text }) => textWidth(text) + 50));
   const widthOf = (name: string) => Math.max(136, textWidth(name) + 24);
   const defaultPersonX = (index: number, name: string) => 100 + index * gap - widthOf(name) / 2;
-  const defaultRowY = (index: number) => 100 + index * 70;
   const peopleGeometry = new Map(participants.map(({ id, text }, index) => {
     const { x, y } = positions.get(`participant:${id}`) ?? { x: defaultPersonX(index, text), y: 0 };
     return [id, { x, y, center: x + widthOf(text) / 2 }];
@@ -302,8 +345,12 @@ function readSequence(source: string, lines: string[], header: number) {
       label: { ...sequenceLabel(id, value), ...(colors?.color && { strokeColor: colors.color }) },
     };
   };
+  const rowPositions = new Map(regions.flatMap(({ rows, minY, maxY }) => rows.map(({ id, defaultY }) => {
+    const saved = positions.get(id);
+    return [id, { x: saved?.x ?? 0, y: saved && saved.y >= minY && saved.y <= maxY ? saved.y : defaultY }] as const;
+  })));
   const elements: Skeleton[] = [];
-  const bottom = Math.max(120 + rows.length * 70, ...rows.map(({ id }) => (positions.get(id)?.y ?? 0) + 90));
+  const bottom = Math.max(nextY + 20, ...[...rowPositions.values()].map(({ y }) => y + 90));
   for (const { id, text: name, actor, line } of participants) {
     const key = `participant:${id}`;
     const { x, y, center } = peopleGeometry.get(id)!;
@@ -313,7 +360,7 @@ function readSequence(source: string, lines: string[], header: number) {
     elements.push({ ...box(key, x, y, widthOf(name), 48), groupIds: [], locked: line < 0, ...paint,
       label: { ...paint.label, locked: line < 0 }, ...(actor ? { roundness: { type: 3 } } : {}) });
   }
-  const rowY = (index: number) => positions.get(rows[index].id)?.y ?? defaultRowY(index);
+  const rowY = (index: number) => rowPositions.get(rows[index].id)!.y;
   const open = new Map<string, number[]>();
   const bars: { id: string; person: string; depth: number; from: number; to?: number }[] = [];
   for (const [index, { activations = [] }] of rows.entries()) {
@@ -336,8 +383,8 @@ function readSequence(source: string, lines: string[], header: number) {
     elements.push({ ...box(id, center - 6 + depth * 6, top, 12, Math.max((to === undefined ? bottom : rowY(to)) - top, 24)),
       groupIds: [], locked: true, backgroundColor: '#e9ecef', fillStyle: 'solid' });
   }
-  rows.forEach(({ id, from, to, note, operator, text: label }, index) => {
-    const { x, y } = positions.get(id) ?? { x: 0, y: defaultRowY(index) };
+  rows.forEach(({ id, from, to, note, operator, text: label }) => {
+    const { x, y } = rowPositions.get(id)!;
     const a = peopleGeometry.get(from)!.center + x;
     const b = peopleGeometry.get(to)!.center + x;
     const paint = appearance(id, label);
@@ -348,11 +395,13 @@ function readSequence(source: string, lines: string[], header: number) {
     } else {
       const self = a === b;
       elements.push({ ...segment(id, { x: a, y }, { x: b, y: self ? y + 24 : y }, {
-        heads: [null, 'triangle'], dashed: operator === '-->>',
+        heads: [null, operator.endsWith('>>') ? 'triangle' : null], dashed: operator.startsWith('--'),
         bend: self ? [[54, 0], [54, 24]] : undefined,
       }), ...paint, ...connectors.get(id)?.style });
     }
   });
+  const markers = fragments.flatMap(({ start, dividers }) => [start, ...dividers]);
+  if (fragments.length) addSequenceFrames(elements, fragments, markers);
   const formattingLines = new Set([...positions.values(), ...styles.values(), ...connectors.values()].map(({ line }) => line));
   const diagram = mapping(source, elements, (edit) => {
     const output = [...lines];
@@ -400,35 +449,67 @@ function readSequence(source: string, lines: string[], header: number) {
       output[line] = withFormatting(statement, id, `participant ${person.id}`, { x: x + dx, y: y + dy },
         Boolean(dx || dy || (!positions.has(id) && person !== participants[index])));
     });
-    const rowGeometry = new Map(rows.map(({ id }, index) => {
-      const { x, y } = positions.get(id) ?? { x: 0, y: defaultRowY(index) };
-      return [id, { x: x + edit.movement(id, 'x'), y: y + edit.movement(id, 'y') }];
-    }));
-    const keptRows = rows.filter(({ id }) => !edit.removed(id));
-    const sortedRows = keptRows.some(({ id }) => edit.movement(id, 'y'))
-      ? [...keptRows].sort((a, b) => rowGeometry.get(a.id)!.y - rowGeometry.get(b.id)!.y)
-      : keptRows;
+    for (const marker of markers) {
+      const label = edit.label(marker.id, marker.text, simpleText, true);
+      output[marker.line] = replaceText(lines[marker.line], marker.text, label);
+    }
     const removed = new Set([...formattingLines, ...rows.flatMap(({ line, activations = [] }) =>
       activations.filter((activation) => activation.line !== line).map((activation) => activation.line))]);
-    let cursor = 0;
-    for (const row of rows) {
-      if (edit.removed(row.id)) {
-        removed.add(row.line);
-        continue;
+    for (const { rows, minY, maxY } of regions) {
+      const keptRows = rows.filter(({ id, line }) => {
+        const deleted = edit.removed(id);
+        if (deleted) removed.add(line);
+        return !deleted;
+      });
+      const moved = keptRows.map((row) => {
+        const { id } = row;
+        const { x, y } = rowPositions.get(id)!;
+        const position = { x: x + edit.movement(id, 'x'), y: Math.min(maxY, Math.max(minY, y + edit.movement(id, 'y'))) };
+        return { row, position, changed: position.x !== x || position.y !== y, movedVertically: position.y !== y };
+      });
+      if (moved.some(({ movedVertically }) => movedVertically)) moved.sort((a, b) => a.position.y - b.position.y);
+      for (const [index, { row, position, changed }] of moved.entries()) {
+        const { id, line, text, activations = [] } = row;
+        const target = keptRows[index];
+        const statement = replaceText(lines[line], text, edit.label(id, text));
+        const formatted = withFormatting(statement, id, 'row', position, changed || (!positions.has(id) && row !== target));
+        // activate/deactivate statements belong to the message they follow.
+        const following = activations.filter((activation) => activation.line !== line).map(({ line }) => lines[line]);
+        output[target.line] = [formatted, ...following].join('\n');
       }
-      const next = sortedRows[cursor];
-      const label = edit.label(next.id, next.text);
-      const statement = withFormatting(replaceText(lines[next.line], next.text, label), next.id, 'row', rowGeometry.get(next.id)!,
-        Boolean(edit.movement(next.id, 'x') || edit.movement(next.id, 'y') ||
-          (!positions.has(next.id) && next !== keptRows[cursor])));
-      // activate/deactivate statements belong to the message they follow.
-      const following = (next.activations ?? []).filter(({ line }) => line !== next.line).map(({ line }) => lines[line]);
-      output[row.line] = [statement, ...following].join('\n');
-      cursor++;
     }
     return output.filter((_, line) => !removed.has(line)).join('\n');
   });
   return { ...diagram, resetFormatting: () => lines.filter((_, line) => !formattingLines.has(line)).join('\n') };
+}
+
+function addSequenceFrames(elements: Skeleton[], fragments: SequenceFragment[], markers: FragmentMarker[]) {
+  const extents = elements.flatMap((element) => {
+    const x = element.x ?? 0;
+    return element.type === 'arrow' || element.type === 'line'
+      ? (element.points ?? []).map(([dx]) => x + dx)
+      : [x, x + (element.width ?? 0)];
+  });
+  const leftEdge = Math.min(32, ...extents);
+  const rightEdge = Math.max(168, ...extents, ...markers.map(({ text }) => leftEdge + 72 + textWidth(text)));
+  const deepest = Math.max(...fragments.map(({ depth }) => depth));
+  const frames: Skeleton[] = [];
+  const labels: Skeleton[] = [];
+  for (const { start, dividers, endY, depth } of fragments) {
+    const padding = 18 + (deepest - depth) * 16;
+    const x = leftEdge - padding;
+    const right = rightEdge + padding;
+    frames.push({ ...box(start.id, x, start.y, right - x, endY - start.y), groupIds: [], locked: true });
+    for (const marker of dividers) {
+      frames.push(segment(marker.id, { x, y: marker.y }, { x: right, y: marker.y }, { dashed: true, locked: true }));
+    }
+    for (const { id, kind, text: label, y } of [start, ...dividers]) {
+      labels.push({ ...text(`${id}:keyword`, kind, x + 8, y + 8, id), groupIds: [], locked: true });
+      if (label) labels.push({ ...text(`${id}:label`, label, x + 60, y + 8, id), groupIds: [] });
+    }
+  }
+  elements.unshift(...frames);
+  elements.push(...labels);
 }
 
 const relationHead = (token: string): Arrowhead | null =>
