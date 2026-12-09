@@ -404,6 +404,54 @@ test('nested concurrent states preserve scoped markers, notes, and transition ta
   assert.ok(readMappedDiagram(updated));
 });
 
+test('new State notes bind to the adjacent state, retain their positions, and survive text edits and reset', () => {
+  const { mapping, scene, diagram, document, original } = fixture('state', 'State notes');
+  const updated = mapping.update(scene, [...scene,
+    { id: 'root-note', type: 'text', x: 860, y: 58, width: 120, height: 20, originalText: 'Check the result' },
+    { id: 'nested-note', type: 'text', x: 84, y: 74, width: 140, height: 40, originalText: 'Check the result\nThen notify ops' },
+  ]);
+  assert.match(updated, /Waiting\s+note left of Waiting\s+Check the result\s+Then notify ops\s+end note\s+--\s+Processing/);
+  assert.match(updated, /note right of Review : Check the result/);
+  assert.equal(document.save(new Map([[diagram.id, updated]])), original.replace(diagram.source, updated));
+
+  const reopened = readMappedDiagram(updated)!;
+  const noteFor = (id: string) => {
+    const edge = reopened.elements.find((element) => element.type === 'arrow' &&
+      element.id?.startsWith('note-connector:') && element.start?.id === id);
+    const note = reopened.elements.find((element) => element.id === edge?.end?.id);
+    assert.ok(note?.type === 'rectangle');
+    return note;
+  };
+  const waiting = 'state:state:/0/Panel/0/Waiting';
+  const nested = noteFor(waiting);
+  const root = noteFor('state:/0/Review');
+  assert.deepEqual([nested.x, nested.y, root.x, root.y], [40, 74, 860, 58]);
+  const reopenedScene = sceneOf(reopened);
+  const edited = reopened.update(reopenedScene, reopenedScene.map((element) => {
+    if (element.id === waiting) return { ...element, x: element.x + 12, y: element.y + 10 };
+    if (element.id === nested.id) return { ...element, backgroundColor: '#ffc9c9' };
+    if (element.originalText === 'Then notify ops') return { ...element, originalText: 'Notify support' };
+    return element;
+  }));
+  const editedMapping = readMappedDiagram(edited)!;
+  const editedNote = editedMapping.elements.find(({ id }) => id === nested.id)!;
+  assert.deepEqual([editedNote.x, editedNote.y, editedNote.backgroundColor], [52, 84, '#ffc9c9']);
+  const reset = resetDiagramFormatting(edited, diagram.source);
+  assert.match(reset, /note left of Waiting\s+Check the result\s+Notify support\s+end note/);
+  assert.match(reset, /note right of Complete : Keep this note/);
+  assert.doesNotMatch(reset, /graph-(?:layout|style)/);
+
+  const editedScene = sceneOf(editedMapping);
+  const remaining = editedMapping.update(editedScene, editedScene.filter(({ id }) => id !== waiting));
+  assert.doesNotMatch(remaining, /Waiting|Notify support|end note/);
+  assert.match(remaining, /note right of Review : Check the result/);
+  assert.match(remaining, /Keep this unrelated comment/);
+  assert.equal(readMappedDiagram(remaining)!.elements.filter(({ id }) => id?.startsWith('note-connector:')).length, 2);
+  assert.throws(() => mapping.update(scene, [...scene,
+    { id: 'stray-note', type: 'text', x: 84, y: 600, originalText: 'No state nearby' },
+  ]), /Place note text beside a state/);
+});
+
 test('the state documentation example lays out the main path and routes shortcuts around it', () => {
   const { mapping } = fixture('state', 'State transitions');
   const boxes = ['start:marker', 'Still', 'Moving', 'Crash', 'end:marker'].map((name) =>

@@ -58,6 +58,7 @@ const entityGroup = new RegExp(`^subgraph\\s+(${entityId})(?:\\s*\\[\\s*("[^"]+"
 const stateEdge = new RegExp(`^(${stateEndpoint})\\s*-->\\s*(${stateEndpoint})(?:\\s*:\\s*(.*))?$`, 'u');
 const stateDeclaration = new RegExp(`^(?:state\\s+(?:"([^"]+)"\\s+as\\s+)?(${stateId})(?:\\s+<<(choice|fork|join|end)>>)?\\s*(\\{)?|(${stateId})(?:\\s*:\\s*(.+))?)${inlineClass}$`, 'u');
 const stateNote = new RegExp(`^note\\s+(left|right)\\s+of\\s+(${stateId})(?:\\s*:\\s*(.+))?$`, 'iu');
+const stateNodeId = (scope: string, region: number, name: string) => `state:${scope}/${region}/${encodeURIComponent(name)}`;
 const unquote = (text: string) => text.replace(/^"|"$/g, '');
 const referenceName = (text: string) => unquote(text.replace(/:::[\w,\s-]+$/, ''));
 const classes = (text: string) => text.match(/:::([\w-]+(?:\s*,\s*[\w-]+)*)/g)
@@ -132,7 +133,7 @@ function parseGraph(lines: string[], header: number, type: GraphType): Graph | u
   const ensure = (reference: string, line: number, kind: Node['kind'] = 'box') => {
     const name = referenceName(reference);
     const raw = state && name === '[*]' ? kind : name;
-    const id = state ? `state:${scope.key}/${region}/${encodeURIComponent(raw)}${name === '[*]' ? ':marker' : ''}`
+    const id = state ? `${stateNodeId(scope.key, region, raw)}${name === '[*]' ? ':marker' : ''}`
       : `${type}:${encodeURIComponent(raw)}`;
     const existing = nodes.get(id);
     if (existing) {
@@ -775,6 +776,9 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         if (native !== undefined) { removed.add(native); removed.add(native + 1); }
       };
       for (const node of graph.nodes.values()) if (base.has(node.id) && !live.has(node.id) && !deleted.has(node)) removeNode(node);
+      for (const edge of graph.edges) {
+        if (!edge.write && deleted.has(edge.from) && !deleted.has(edge.to)) removeNode(edge.to);
+      }
       const requirementNames = new Map<Node, ReturnType<typeof requirementRename>>();
       const renamedReferences = new Map<string, string>();
       const names = new Set<string>();
@@ -969,12 +973,12 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         }
       }
       const sameLocation = (a: Location, b: Location) => a.scope === b.scope && a.region === b.region;
-      const regionInsertions = new Map<Scope, Map<number, string[]>>();
-      const insertInRegion = ({ scope, region }: Location, value: string) => {
+      const regionInsertions = new Map<Scope, Map<number, { text: string; origin?: number }[]>>();
+      const insertInRegion = ({ scope, region }: Location, value: string, origin?: number) => {
         if (!state) { insert(scope.regionEnds[region], value); return; }
         if (!regionInsertions.has(scope)) regionInsertions.set(scope, new Map());
         const regions = regionInsertions.get(scope)!;
-        regions.set(region, [...regions.get(region) ?? [], value]);
+        regions.set(region, [...regions.get(region) ?? [], { text: value, origin }]);
       };
       const declaredEntities = new Set<Node>();
       const declareEntity = (node: Node, scope: Scope, text = node.reference) => {
@@ -989,7 +993,7 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         const next = live.get(node.id);
         const label = updateLabel(node.label, `${node.id}:label`, labelOf(node));
         if (label !== undefined && label && !node.requirementKind) {
-          valid(label, true);
+          valid(label, node.kind !== 'note');
           if (node.label) output[node.label.line] = node.label.write(label);
           else if (node.insertLabel || node.kind === 'box') {
             const write = node.insertLabel ?? ((value) => state ? `state "${value}" as ${node.reference}` : `${node.reference}["${value}"]`);
@@ -1131,13 +1135,47 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         }
       }
       const created = new Map<string, { reference: string; scope: Scope; region: number }>();
+      const newNotes: { owner: Location; id: string; origin: number }[] = [];
       const ids = type === 'requirement' ? names : new Set([...graph.nodes.values()].map(({ name }) => name));
+      const boundText = new Set([...live.values()].flatMap((element) =>
+        element.boundElements?.filter(({ type }) => type === 'text').map(({ id }) => id) ?? []));
+      const freeText = [...live.values()].filter((element) =>
+        element.type === 'text' && !base.has(element.id) && !boundText.has(element.id) && element.originalText?.trim());
+      for (const element of state ? freeText : []) {
+        const scope = containing(element) ?? graph.root;
+        const destination = { scope, region: regionAt(scope, element) };
+        const candidates = [...graph.nodes.values()].flatMap((node) => {
+          if (deleted.has(node) || node.kind === 'note' || node.name === '[*]' || !sameLocation(location.get(node)!, destination)) return [];
+          const box = geometry(node);
+          if (box.width === undefined || box.height === undefined ||
+            element.y >= box.y + box.height || element.y + (element.height ?? 1) <= box.y) return [];
+          const leftGap = box.x - (element.x + (element.width ?? 0));
+          const rightGap = element.x - (box.x + box.width);
+          const gap = Math.max(leftGap, rightGap);
+          return gap < 0 ? [] : [{ node, side: leftGap >= 0 ? 'left' : 'right', gap, left: box.x }];
+        }).sort((a, b) => a.gap - b.gap);
+        const [target, runnerUp] = candidates;
+        if (!target) throw new Error('Place note text beside a state at the same height and within its region.');
+        if (target.gap === runnerUp?.gap) throw new Error('Place the note closer to the intended state.');
+        const text = element.originalText!.trim().split(/\r\n?|\n/).map((line) => valid(line.trim(), false));
+        if (text.length > 1 && text.some((line) => /^end\s+note$/i.test(line))) {
+          throw new Error('Use different note text. Mermaid reserves “end note” to close a note.');
+        }
+        const indent = indentFor(scope);
+        const declaration = `${indent}note ${target.side} of ${target.node.reference}`;
+        const syntax = text.length === 1 ? `${declaration} : ${text[0]}`
+          : [declaration, ...text.map((line) => line ? `${indent}    ${line}` : ''), `${indent}end note`].join('\n');
+        // A newly inserted note gets its source-line ID once all insertions and moves are emitted.
+        const origin = -1 - newNotes.length;
+        const id = `new-state-note:${origin}`;
+        newNotes.push({ owner: destination, id, origin });
+        insertInRegion(destination, syntax, origin);
+        const x = target.side === 'left' ? Math.min(element.x, target.left - Math.max(...text.map(measure)) - 12) : element.x;
+        save('graph-layout', id, `${Math.round(x)} ${Math.round(element.y)}`);
+      }
       if (!state) {
         const newFields = new Map<Node, string[]>();
-        const boundText = new Set([...live.values()].flatMap((element) =>
-          element.boundElements?.filter(({ type }) => type === 'text').map(({ id }) => id) ?? []));
-        for (const element of live.values()) {
-          if (element.type !== 'text' || base.has(element.id) || boundText.has(element.id) || !element.originalText?.trim()) continue;
+        for (const element of freeText) {
           const owner = [...graph.nodes.values()].find((node) => {
             const box = live.get(node.id);
             return !node.child && box?.width !== undefined && box.height !== undefined &&
@@ -1145,7 +1183,7 @@ export function readGraphDiagram(source: string, lines: string[], header: number
               element.y >= box.y && element.y < box.y + box.height;
           });
           if (!owner) throw new Error(type === 'requirement' ? 'Place field text inside a requirement or element box.' : 'Place attribute text inside an entity box.');
-          let value = element.originalText.trim();
+          let value = element.originalText!.trim();
           if (owner.requirementKind) {
             const field = requirementField(owner.requirementKind, value, true);
             if (!field) throw new Error(`Use a valid ${owner.requirementKind} field.`);
@@ -1305,7 +1343,7 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         const key = target.scope.parent ? stateIdentity(target.scope.parent) : '';
         const raw = node.kind === 'note' ? `@note-${sourceLines.get(node.declarations[0])}` :
           node.name === '[*]' ? node.kind : node.name;
-        const id = `state:${key}/${target.region}/${encodeURIComponent(raw)}${node.name === '[*]' ? ':marker' : ''}`;
+        const id = `${stateNodeId(key, target.region, raw)}${node.name === '[*]' ? ':marker' : ''}`;
         visiting.delete(node);
         remapped.set(node.id, id);
         return id;
@@ -1349,7 +1387,7 @@ export function readGraphDiagram(source: string, lines: string[], header: number
               line.text = indent + line.text.slice(move.indent.length);
             }
           }
-          for (const text of regionInsertions.get(slot.scope)?.get(slot.region) ?? []) emit(text);
+          for (const { text, origin } of regionInsertions.get(slot.scope)?.get(slot.region) ?? []) emit(text, origin);
         }
         for (const text of inserted.get(index) ?? []) emit(text);
         if (!removed.has(index) && index < output.length) emit(output[index], index);
@@ -1357,6 +1395,10 @@ export function readGraphDiagram(source: string, lines: string[], header: number
       for (let index = 0; index <= output.length; index++) render(index);
       emitted.forEach(({ origin }, index) => { if (origin !== undefined && !sourceLines.has(origin)) sourceLines.set(origin, index); });
       if (state) {
+        for (const { owner: { scope, region }, id, origin } of newNotes) {
+          const key = scope.parent ? stateIdentity(scope.parent) : '';
+          remapped.set(id, stateNodeId(key, region, `@note-${sourceLines.get(origin)}`));
+        }
         for (const node of graph.nodes.values()) if (!deleted.has(node) && node.kind === 'note') stateIdentity(node);
         for (const scope of scopes) {
           if (!scope.parent || deleted.has(scope.parent)) continue;

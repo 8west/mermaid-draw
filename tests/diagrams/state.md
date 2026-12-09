@@ -76,3 +76,27 @@ stateDiagram-v2
 ```
 
 Move Queued fully inside Workspace's upper region, then its lower region, then outside again. Its source ID, alias, self-transition, start/end transitions, and attached note must follow it. Change its label/colors and transition stroke, download, reopen, and reset styles: reparenting and text edits must remain. Transitions between ordinary states require both endpoints in the same region; move connected states together. Dashed separators split the last region, perpendicular to its flow. A separator that would split a connected pair is rejected.
+
+## State notes
+
+```mermaid
+stateDiagram-v2
+    state Panel {
+        direction LR
+        Waiting
+        --
+        Processing
+    }
+    Review --> Complete: approved
+    note right of Complete : Keep this note
+    %% Keep this unrelated comment.
+%% graph-layout state:/0/Panel 0 0
+%% graph-size state:/0/Panel 610 360
+%% graph-layout state:state:/0/Panel/0/Waiting 240 65
+%% graph-layout state:state:/0/Panel/1/Processing 240 220
+%% graph-layout state:/0/Review 700 45
+%% graph-layout state:/0/Complete 700 230
+%% graph-layout state:/0/%40note-8 865 230
+```
+
+Select **Text**, then Alt-click (Option-click on macOS) beside Waiting at the same height and within its region. Type a note. Try adding a second note beside Review. Edit text, move the notes, and change a note's fill or outline. After download, reopen, and reset, check the text and state attachments. Delete a note or its state and check the corresponding source. Compare with [Mermaid: Notes](https://mermaid.js.org/syntax/stateDiagram.html#notes).

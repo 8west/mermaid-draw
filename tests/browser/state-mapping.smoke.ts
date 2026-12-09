@@ -6,6 +6,83 @@ import { openDocument } from '../../packages/mermaid_draw_core/src/diagramDocume
 import { readMappedDiagram } from '../../packages/mermaid_draw_core/src/mappedDiagram.ts';
 import { exampleNamed, examplePath } from '../diagrams/examples.ts';
 
+test('State note text creates an attached note that remains editable after download, reopen, and reset', { timeout: 45_000 }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+    await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    page.setDefaultTimeout(7500);
+    const path = examplePath('state');
+    const { source } = exampleNamed(openDocument(path, readFileSync(path, 'utf8')), 'State notes');
+    const open = page.getByLabel('Open Markdown or Mermaid file');
+    const download = page.getByRole('button', { name: 'Download', exact: true }).and(page.locator(':enabled'));
+    const canvas = page.getByRole('tabpanel').locator('.excalidraw');
+    const editor = canvas.locator('textarea:visible');
+    const load = async (name: string, value: string) => {
+      await open.setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(value) });
+      await page.getByRole('heading', { name, exact: true }).waitFor();
+      await download.waitFor();
+    };
+    const save = async () => {
+      const [file] = await Promise.all([page.waitForEvent('download'), download.click()]);
+      return readFileSync((await file.path())!, 'utf8');
+    };
+    const offsetFor = async (value: string) => {
+      const mapping = readMappedDiagram(value);
+      const bounds = await canvas.boundingBox();
+      assert.ok(mapping && bounds);
+      const boxes = mapping.elements.filter(({ type }) => type === 'rectangle');
+      return {
+        elements: mapping.elements,
+        x: bounds.x + bounds.width / 2 -
+          (Math.min(...boxes.map(({ x }) => x)) + Math.max(...boxes.map(({ x, width }) => x + width!))) / 2,
+        y: bounds.y + bounds.height / 2 -
+          (Math.min(...boxes.map(({ y }) => y)) + Math.max(...boxes.map(({ y, height }) => y + height!))) / 2,
+      };
+    };
+    const finishText = async (value: string) => {
+      await editor.fill(value);
+      await page.keyboard.press('Escape');
+      await editor.waitFor({ state: 'hidden' });
+    };
+
+    const owner = 'state:state:/0/Panel/0/Waiting';
+    await load('state-notes.mermaid', source);
+    const original = await offsetFor(source);
+    const waiting = original.elements.find(({ id }) => id === owner);
+    assert.ok(waiting?.type === 'rectangle' && waiting.width);
+    await canvas.getByRole('radio', { name: 'Text', exact: true }).locator('..').click();
+    await page.keyboard.down('Alt');
+    try {
+      await page.mouse.click(original.x + waiting.x + waiting.width + 85, original.y + waiting.y + 30);
+    } finally {
+      await page.keyboard.up('Alt');
+    }
+    await finishText('Check readiness');
+    const saved = await save();
+    assert.match(saved, /Waiting\s+note right of Waiting : Check readiness\s+--\s+Processing/);
+    assert.match(saved, /%% graph-layout state:state:\/0\/Panel\/0\/%40note-\d+ \d+ \d+/);
+
+    await load('reopened-state-notes.mermaid', saved);
+    const reopened = await offsetFor(saved);
+    const attachment = reopened.elements.find((element) => element.type === 'arrow' &&
+      element.id?.startsWith('note-connector:') && element.start?.id === owner);
+    const note = reopened.elements.find(({ id }) => id === attachment?.end?.id);
+    assert.ok(note?.type === 'rectangle' && note.width && note.height);
+    await page.mouse.dblclick(reopened.x + note.x + note.width / 2, reopened.y + note.y + note.height / 2);
+    assert.equal(await editor.inputValue(), 'Check readiness');
+    await finishText('Check current status');
+    await page.getByRole('button', { name: 'Reset styles' }).click();
+    const reset = await save();
+    assert.doesNotMatch(reset, /%% graph-layout/);
+    assert.match(reset, /Waiting\s+note right of Waiting : Check current status\s+--\s+Processing/);
+    assert.match(reset, /note right of Complete : Keep this note/);
+    assert.match(reset, /Keep this unrelated comment/);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('State repeated reparenting, labels and strokes survive download, reopen and reset', { timeout: 30_000 }, async () => {
   const browser = await chromium.launch();
   try {

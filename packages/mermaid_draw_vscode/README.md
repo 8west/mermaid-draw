@@ -33,6 +33,8 @@ Sequence `loop` and `alt` frames can nest. Dashed `else` dividers keep rows in t
 
 State editing remains partial; see the [support plan](https://github.com/8west/mermaid-draw/blob/master/.scratch/mermaiddraw-roadmap/diagram-type-support-plan.md#state-and-entity-relationship-diagrams) for tested coverage and limitations.
 
+Use **Text** to add a State note beside a state at the same height and within its region. Inside a composite, hold **Alt** (Option on macOS) while clicking. The note uses native `note left of` or `note right of` syntax. Edit or delete it on the canvas. **Reset styles** preserves its text and attachment.
+
 C4 descriptions wrap inside their nodes. Person ovals default to centered text with editable alignment. Node fill, stroke, opacity, corners where available, and text styling survive save and reopen. The styling panel stays open after color changes.
 
 Class notes support moves, fill/stroke/text colors, fill patterns, stroke width/pattern, roughness, opacity, rounded corners, and font/alignment controls. Formatting uses adjacent `%% class-note` comments. Resizing, rotation, note creation/deletion, and layer changes remain unsupported. See the [editing test matrix](https://github.com/8west/mermaid-draw/blob/master/.scratch/mermaiddraw-roadmap/diagram-type-support-plan.md#verified-editing-coverage) for verification limits.
