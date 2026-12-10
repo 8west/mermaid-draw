@@ -100,3 +100,28 @@ stateDiagram-v2
 ```
 
 Select **Text**, then Alt-click (Option-click on macOS) beside Waiting at the same height and within its region. Type a note. Try adding a second note beside Review. Edit text, move the notes, and change a note's fill or outline. After download, reopen, and reset, check the text and state attachments. Delete a note or its state and check the corresponding source. Compare with [Mermaid: Notes](https://mermaid.js.org/syntax/stateDiagram.html#notes).
+
+## Nested drop recovery
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    state Workspace {
+        state Target {
+            Waiting
+        }
+    }
+    A --> B: handoff
+    %% graph-transition-style strokeColor:#1971c2
+    %% Keep this comment outside both composites.
+%% graph-layout state:/0/Workspace 0 0
+%% graph-size state:/0/Workspace 700 480
+%% graph-layout state:state:/0/Workspace/0/Target 260 100
+%% graph-size state:state:/0/Workspace/0/Target 390 310
+%% graph-layout state:state:state:/0/Workspace/0/Target/0/Waiting 290 300
+%% graph-layout state:/0/A 810 190
+%% graph-layout state:/0/B 1000 190
+%% graph-style state:/0/A fill:#a5d8ff
+```
+
+Drag A into **Target** by itself. The editor should reject the move and restore A to its original position. Select A and B together, then drag them into Target. Download and reopen to check the pair's nesting and connector. Reset styles and verify that both states stay in Target.

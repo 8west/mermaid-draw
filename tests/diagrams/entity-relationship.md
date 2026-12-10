@@ -72,3 +72,20 @@ erDiagram
 ```
 
 Double-click **places** to edit the relationship label. Select the connector and change its stroke color, width, or pattern. Download and reopen to check the edited label, stroke, and saved route. **Reset styles** should restore the original dashed connector while retaining the edited label, its cardinalities, and the neighboring relationship.
+
+## Relationship creation and cardinality
+
+```mermaid
+erDiagram
+    direction LR
+    BUYER["Buyer account"]
+    ORDER ||..o{ LINE_ITEM : contains
+    %% graph-transition-style strokeWidth:3
+    %% graph-route [[584,24]]
+    %% Keep this unrelated comment.
+%% graph-layout entity:BUYER 0 0
+%% graph-layout entity:ORDER 350 0
+%% graph-layout entity:LINE_ITEM 700 0
+```
+
+Draw an arrow from Buyer account to Order. Under **Arrowheads**, use **Circle (outline)** at the start for zero or one and **Crow's foot (many)** at the end for zero or more. Change the stroke, download, and reopen. Delete the new relationship and verify that the two entities, the adjacent relationship and its formatting, and the surrounding Markdown are preserved.

@@ -312,6 +312,104 @@ test('ER relationship label and stroke edits survive download and reopen, and re
   }
 });
 
+test('ER relationship creation, cardinality edits, and deletion round-trip through the canvas', { timeout: 45_000 }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(7500);
+    await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    const path = examplePath('entity-relationship');
+    const original = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+    const feature = 'Relationship creation and cardinality';
+    const example = (value: string) => exampleNamed(openDocument(path, value), feature).source;
+    const initial = example(original);
+    const open = page.getByLabel('Open Markdown or Mermaid file');
+    const tab = page.getByRole('tab', { name: feature, exact: true });
+    const canvas = page.getByRole('tabpanel').locator('.excalidraw');
+    const download = page.getByRole('button', { name: 'Download', exact: true }).and(page.locator(':enabled'));
+    const save = async () => {
+      const [asset] = await Promise.all([page.waitForEvent('download'), download.click()]);
+      return readFileSync(await asset.path(), 'utf8').replace(/\r\n/g, '\n');
+    };
+    const view = async (value: string) => {
+      const bounds = await canvas.boundingBox();
+      const elements = readMappedDiagram(value)!.elements;
+      assert.ok(bounds);
+      const boxes = elements.filter(({ type }) => type === 'rectangle');
+      const x = bounds.x + (bounds.width - Math.min(...boxes.map(({ x }) => x)) -
+        Math.max(...boxes.map(({ x, width }) => x + width!))) / 2;
+      const y = bounds.y + (bounds.height - Math.min(...boxes.map(({ y }) => y)) -
+        Math.max(...boxes.map(({ y, height }) => y + height!))) / 2;
+      return { x, y, boxes, relation: elements.find((element) => element.type === 'arrow' &&
+        element.start?.id === 'entity:BUYER' && element.end?.id === 'entity:ORDER') };
+    };
+    const selectRelation = async (value: string) => {
+      const { x, y, relation } = await view(value);
+      assert.ok(relation?.type === 'arrow');
+      const [dx, dy] = relation.points!.at(-1)!;
+      await page.mouse.click(x + relation.x + dx / 4, y + relation.y + dy / 4);
+      return relation;
+    };
+    const openPicker = async (side: 'start' | 'end', option: string) => {
+      const name = `arrowhead_${side}`;
+      const picker = page.getByRole('dialog', { name, exact: true });
+      await canvas.getByRole('button', { name, exact: true }).click();
+      await picker.waitFor();
+      const choice = picker.getByRole('button', { name: option, exact: true });
+      if (!await choice.isVisible()) await picker.getByText('More options', { exact: true }).click();
+      return { picker, choice };
+    };
+    const changeHead = async (value: string, side: 'start' | 'end', option: string) => {
+      await selectRelation(value);
+      const { picker, choice } = await openPicker(side, option);
+      await choice.click();
+      if (await picker.isVisible()) await page.keyboard.press('Escape');
+      await picker.waitFor({ state: 'hidden' });
+      return example(await save());
+    };
+
+    await open.setInputFiles(path);
+    await tab.click();
+    await download.waitFor();
+    const { x, y, boxes } = await view(initial);
+    const buyer = boxes.find(({ id }) => id === 'entity:BUYER')!;
+    const order = boxes.find(({ id }) => id === 'entity:ORDER')!;
+    await canvas.getByRole('radio', { name: 'Arrow', exact: true }).locator('..').click();
+    await page.mouse.move(x + buyer.x + buyer.width! - 8, y + buyer.y + buyer.height! / 2);
+    await page.mouse.down();
+    await page.mouse.move(x + order.x + 8, y + order.y + order.height! / 2, { steps: 12 });
+    await page.mouse.up();
+    const created = example(await save());
+    assert.match(created, /^BUYER \|\|--\|\| ORDER : "relates to"$/m);
+    assert.equal(created.replace(/^BUYER .+\n/m, ''), initial);
+
+    const optionalBuyer = await changeHead(created, 'start', 'Circle (outline)');
+    assert.equal(optionalBuyer, created.replace('BUYER ||--||', 'BUYER |o--||'));
+    const cardinalities = await changeHead(optionalBuyer, 'end', "Crow's foot (many)");
+    assert.equal(cardinalities, optionalBuyer.replace('BUYER |o--||', 'BUYER |o--o{'));
+    await selectRelation(cardinalities);
+    await canvas.getByRole('group', { name: 'Stroke width', exact: true }).locator('[title="Extra bold"]').click();
+    const exported = await save();
+    const styled = example(exported);
+    assert.match(styled, /BUYER \|o--o\{ ORDER : "relates to"\n%% graph-transition-style strokeWidth:4/);
+    assert.equal(exported, original.replace(initial, styled));
+
+    await open.setInputFiles({ name: 'er-cardinality.md', mimeType: 'text/markdown', buffer: Buffer.from(exported) });
+    await page.getByRole('heading', { name: 'er-cardinality.md', exact: true }).waitFor();
+    await tab.click();
+    await download.waitFor();
+    const reopened = await selectRelation(styled);
+    assert.deepEqual([reopened.startArrowhead, reopened.endArrowhead, reopened.strokeWidth], ['circle_outline', 'crowfoot_many', 4]);
+    assert.match((await (await openPicker('end', "Crow's foot (many)")).choice.getAttribute('class')) ?? '', /\bactive\b/);
+    await page.keyboard.press('Escape');
+    await selectRelation(styled);
+    await page.keyboard.press('Delete');
+    assert.equal(await save(), original, 'deleting the relationship removes its formatting and keeps both entities');
+  } finally {
+    await browser.close();
+  }
+});
+
 test('C4 fields edit on canvas and survive source sync', { timeout: 20_000 }, async () => {
   const browser = await chromium.launch();
   try {

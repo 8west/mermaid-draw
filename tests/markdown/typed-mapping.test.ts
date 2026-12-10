@@ -692,6 +692,17 @@ test('entity relationship edits preserve keys, subgraphs, cardinalities, and rel
   assert.ok(readMappedDiagram(updated));
 });
 
+test('deleting a relationship declares its implicit endpoints only when their scope needs it', () => {
+  const { diagram } = fixture('entity-relationship', 'Entities declared by a relationship');
+  const source = diagram.source + '"Buyer account" ||--|| AGENT : checks\n';
+  const mapping = readMappedDiagram(source)!;
+  const uses = mapping.elements.find((element) => element.type === 'arrow' && element.label?.text === 'uses')!;
+  const updated = mapping.update(mapping.elements, mapping.elements.filter(({ id }) => id !== uses.id));
+  assert.match(updated, /subgraph SALES \[Sales\]\n        "Buyer account"\n        CHANNEL\n    end/);
+  assert.match(updated, /\n"Buyer account" \|\|--\|\| AGENT : checks\n$/);
+  assert.doesNotMatch(updated, /graph-(?:route|transition-style)/);
+});
+
 test('moving an implicit entity to a sibling subgraph preserves its peer and the scoped connector', () => {
   const { mapping, scene, diagram } = fixture('entity-relationship', 'Entities declared by a relationship');
   const support = scene.find(({ id }) => id === 'entity:SUPPORT')!;

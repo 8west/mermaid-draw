@@ -2,9 +2,112 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { openDocument } from '../../packages/mermaid_draw_core/src/diagramDocument.ts';
+import { openDocument, resetDiagramFormatting } from '../../packages/mermaid_draw_core/src/diagramDocument.ts';
 import { readMappedDiagram } from '../../packages/mermaid_draw_core/src/mappedDiagram.ts';
 import { exampleNamed, examplePath } from '../diagrams/examples.ts';
+
+test('a rejected State drop restores the canvas and the next connected drag enters the nested composite', { timeout: 45_000 }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } });
+    page.setDefaultTimeout(7500);
+    await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    const path = examplePath('state');
+    const original = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+    const feature = 'Nested drop recovery';
+    const example = (value: string) => exampleNamed(openDocument(path, value), feature).source;
+    const initial = example(original);
+    const open = page.getByLabel('Open Markdown or Mermaid file');
+    const tab = page.getByRole('tab', { name: feature, exact: true });
+    const panel = page.getByRole('tabpanel');
+    const canvas = panel.locator('.excalidraw');
+    const download = page.getByRole('button', { name: 'Download', exact: true }).and(page.locator(':enabled'));
+    const error = panel.getByRole('alert');
+    const save = async () => {
+      const [file] = await Promise.all([page.waitForEvent('download'), download.click()]);
+      return readFileSync(await file.path(), 'utf8').replace(/\r\n/g, '\n');
+    };
+
+    await open.setInputFiles(path);
+    await tab.click();
+    await download.waitFor();
+    const boxes = readMappedDiagram(initial)!.elements.filter(({ type }) => type === 'rectangle');
+    const a = boxes.find(({ id }) => id === 'state:/0/A')!;
+    const b = boxes.find(({ id }) => id === 'state:/0/B')!;
+    const target = boxes.find(({ id }) => id === 'state:state:/0/Workspace/0/Target')!;
+    const [dx, dy] = [target.x + 65 - a.x, target.y + 90 - a.y];
+    const initialBounds = await canvas.boundingBox();
+    assert.ok(initialBounds);
+    const originX = (initialBounds.width - Math.min(...boxes.map(({ x }) => x)) -
+      Math.max(...boxes.map(({ x, width }) => x + width!))) / 2;
+    const originY = (initialBounds.height - Math.min(...boxes.map(({ y }) => y)) -
+      Math.max(...boxes.map(({ y, height }) => y + height!))) / 2;
+    const project = async (x: number, y: number) => {
+      const bounds = await canvas.boundingBox();
+      assert.ok(bounds);
+      // The rejection notice moves and resizes the canvas, but it does not recenter the scene.
+      return [bounds.x + originX + x, bounds.y + originY + y] as const;
+    };
+    const drag = async (from: readonly [number, number]) => {
+      await page.mouse.move(...from);
+      await page.mouse.down();
+      await page.mouse.move(from[0] + dx, from[1] + dy, { steps: 12 });
+      await page.mouse.up();
+    };
+    const fillAt = async (x: number, y: number, filled: boolean) => {
+      const point = await project(x, y);
+      const surface = await canvas.locator('canvas.static').elementHandle();
+      assert.ok(surface);
+      await page.waitForFunction(({ surface, point: [x, y], filled }) => {
+        if (!(surface instanceof HTMLCanvasElement)) return false;
+        const bounds = surface.getBoundingClientRect();
+        const pixelX = Math.round((x - bounds.x) * surface.width / bounds.width);
+        const pixelY = Math.round((y - bounds.y) * surface.height / bounds.height);
+        const [red, green, blue, alpha] = surface.getContext('2d')!.getImageData(pixelX, pixelY, 1, 1).data;
+        return (red === 165 && green === 216 && blue === 255 && alpha === 255) === filled;
+      }, { surface, point, filled });
+      await surface.dispose();
+    };
+    await fillAt(a.x + 20, a.y + 14, true);
+    await drag(await project(a.x + a.width! / 2, a.y + a.height! / 2));
+    await error.filter({ hasText: 'Move connected states together' }).waitFor();
+    assert.equal(await page.locator('#document-source').inputValue(), original);
+    await fillAt(a.x + 20, a.y + 14, true);
+    await fillAt(a.x + dx + 20, a.y + dy + 14, false);
+
+    // Select both endpoints on the restored canvas, then retry without changing tabs or reopening.
+    const from = await project(a.x + a.width! / 2, a.y + a.height! / 2);
+    const peer = await project(b.x + b.width! / 2, b.y + b.height! / 2);
+    await page.mouse.click(...from);
+    await page.keyboard.down('Shift');
+    await page.mouse.click(...peer);
+    await page.keyboard.up('Shift');
+    await drag(from);
+    await error.waitFor({ state: 'hidden' });
+    const exported = await save();
+    const saved = example(exported);
+    assert.equal(exported, original.replace(initial, saved));
+    const prefix = 'state:state:state:/0/Workspace/0/Target/0/';
+    const edited = readMappedDiagram(saved)!.elements;
+    assert.deepEqual(edited.filter(({ id }) => id === `${prefix}A` || id === `${prefix}B`).map(({ x, y }) => [x, y]),
+      [[a.x + dx, a.y + dy], [b.x + dx, b.y + dy]]);
+    const handoff = edited.find((element) => element.type === 'arrow' && element.label?.text === 'handoff');
+    assert.deepEqual([handoff?.start?.id, handoff?.end?.id, handoff?.strokeColor], [`${prefix}A`, `${prefix}B`, '#1971c2']);
+    await open.setInputFiles({ name: 'nested-drop.md', mimeType: 'text/markdown', buffer: Buffer.from(exported) });
+    await page.getByRole('heading', { name: 'nested-drop.md', exact: true }).waitFor();
+    await tab.click();
+    assert.equal(await save(), exported);
+    await page.getByRole('button', { name: 'Reset styles' }).click();
+    const reset = example(await save());
+    assert.equal(reset, resetDiagramFormatting(saved, initial));
+    const resetElements = readMappedDiagram(reset)!.elements;
+    assert.ok(['A', 'B'].every((name) => resetElements.some(({ id }) => id === `${prefix}${name}`)));
+    const resetHandoff = resetElements.find((element) => element.type === 'arrow' && element.label?.text === 'handoff');
+    assert.deepEqual([resetHandoff?.start?.id, resetHandoff?.end?.id], [`${prefix}A`, `${prefix}B`]);
+  } finally {
+    await browser.close();
+  }
+});
 
 test('State note text creates an attached note that remains editable after download, reopen, and reset', { timeout: 45_000 }, async () => {
   const browser = await chromium.launch();

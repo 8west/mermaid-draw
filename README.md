@@ -50,7 +50,7 @@ State behavior remains partial; see the [support plan](.scratch/mermaiddraw-road
 
 To add a State note, use **Text** beside a state at the same height and within its region. Inside a composite, hold **Alt** (Option on macOS) while clicking to place free text. MermaidDraw writes `note left of` or `note right of` and saves the canvas position. Edit the note's text, move it, or change its fill or outline. **Reset styles** clears the saved formatting and position while preserving the note text and attachment. [State note example](tests/diagrams/state.md#state-notes)
 
-Double-click an ER relationship label to edit it. Select the connector to change its stroke. **Reset styles** restores the connector's native appearance and keeps the edited label and cardinalities. [ER relationship example](tests/diagrams/entity-relationship.md#relationship-labels-and-styling)
+Draw an arrow between entities to add a relationship. Select its connector and use **Arrowheads** to change cardinality. **Circle (outline)** maps to zero or one and **Crow's foot (many)** maps to zero or more. Double-click the relationship label to edit it. **Reset styles** restores the connector's native appearance and keeps the edited label and cardinalities. [Entity relationship example](tests/diagrams/entity-relationship.md#relationship-creation-and-cardinality)
 
 For an ER diagram, enlarge the destination subgraph if the whole entity box will not fit below its title. The entity keeps its ID, alias, and attributes; its relationships can cross subgraph boundaries. **Reset styles** restores automatic layout without undoing membership changes. Place text inside an entity to add an attribute.
 

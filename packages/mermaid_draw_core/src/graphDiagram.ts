@@ -1054,6 +1054,11 @@ export function readGraphDiagram(source: string, lines: string[], header: number
           } else save('graph-style', node.id, value);
         }
       }
+      const detachedEntities = new Map<Node, number>();
+      const remainingEntityScopes = new Map<Node, Scope>();
+      const keepEntityReference = (node: Node, scope: Scope) => {
+        if (!remainingEntityScopes.has(node)) remainingEntityScopes.set(node, scope);
+      };
       for (const edge of graph.edges) {
         const route = routes.get(edge.id);
         if (deleted.has(edge.from) || deleted.has(edge.to) || (edge.write && base.has(edge.id) && !live.has(edge.id))) {
@@ -1062,8 +1067,9 @@ export function readGraphDiagram(source: string, lines: string[], header: number
           if (route) removed.add(route.line);
           for (const node of new Set([edge.from, edge.to])) {
             if (node.declarations.length || deleted.has(node) || node.kind !== 'box') continue;
-            if (type === 'entity' && location.size) declareEntity(node, location.get(node)?.scope ?? node.scope);
-            else insert(edge.line, `${lineIndent(lines[edge.line])}${node.reference}`);
+            if (type === 'entity') {
+              if (!detachedEntities.has(node)) detachedEntities.set(node, edge.line);
+            } else insert(edge.line, `${lineIndent(lines[edge.line])}${node.reference}`);
           }
           continue;
         }
@@ -1120,6 +1126,10 @@ export function readGraphDiagram(source: string, lines: string[], header: number
         };
         const from = endpoint('startBinding', edge.from);
         const to = endpoint('endBinding', edge.to);
+        if (type === 'entity') {
+          keepEntityReference(from, edge.scope);
+          keepEntityReference(to, edge.scope);
+        }
         const heads: Edge['heads'] = type !== 'entity' ? edge.heads : [current?.startArrowhead ?? edge.heads[0], current?.endArrowhead ?? edge.heads[1]];
         const dashed = Boolean(edge.dashed);
         const label = value ?? (hasDeletedLabel ? (state ? '' : 'relates to') : edge.label.text);
@@ -1251,7 +1261,18 @@ export function readGraphDiagram(source: string, lines: string[], header: number
           continue;
         }
         if (state) insertInRegion(from, `${indent}${from.reference} --> ${to.reference}${value ? `: ${value}` : ''}`);
-        else insert(graph.root.end, `${from.reference} ${cardinality(element.startArrowhead ?? null, true)}${element.strokeStyle === 'dashed' ? '..' : '--'}${cardinality(element.endArrowhead ?? null, false)} ${to.reference} : "${value || 'relates to'}"`);
+        else {
+          insert(graph.root.end, `${from.reference} ${cardinality(element.startArrowhead ?? null, true)}${element.strokeStyle === 'dashed' ? '..' : '--'}${cardinality(element.endArrowhead ?? null, false)} ${to.reference} : "${value || 'relates to'}"`);
+          for (const binding of [element.startBinding, element.endBinding]) {
+            const node = binding && graph.nodes.get(binding.elementId);
+            if (node) keepEntityReference(node, graph.root);
+          }
+        }
+      }
+      for (const [node, line] of detachedEntities) {
+        if (location.size) declareEntity(node, location.get(node)?.scope ?? node.scope);
+        // The first remaining relationship can keep an implicit entity in its original scope.
+        else if (remainingEntityScopes.get(node) !== node.scope) insert(line, `${lineIndent(lines[line])}${node.reference}`);
       }
       // Move statement-owned source, not regenerated syntax: aliases, comments and edge metadata travel intact.
       type Move = { indices: number[]; destination: Location; indent: string };
