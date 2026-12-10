@@ -3,10 +3,63 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { openDocument } from '../../../packages/mermaid_draw_core/src/diagramDocument.ts';
 import {
-  chooseNodeId, getRelationshipSyntax, readFlowchart, removeRelationship, renameFlowchartNode, renameNewNode, resetCanvasFormatting, writeArrow, writeLabel,
+  chooseNodeId, getRelationshipSyntax, readFlowchart, removeNodes, removeRelationship, renameFlowchartNode, renameNewNode, resetCanvasFormatting,
+  stabilizeFlowchartEdges, writeArrow, writeLabel,
   writePosition, writeRelationship,
 } from '../../../packages/mermaid_draw_core/src/flowchart.ts';
 import { exampleNamed, examplePath } from '../examples.ts';
+
+test('parallel relationships keep separate native identities and routes within nested subgraphs', () => {
+  const path = examplePath('flowchart');
+  const { source } = exampleNamed(openDocument(path, readFileSync(path, 'utf8')), 'Parallel links in subgraphs');
+  const initial = readFlowchart(source);
+  assert.equal(initial.subgraphs.get('Services')?.parent, 'Platform');
+  assert.equal(initial.source, source);
+  const stabilized = stabilizeFlowchartEdges(initial);
+  const [fast, fallback] = readFlowchart(stabilized).relationships;
+  assert.equal(fast.id, 'fast');
+  assert.ok(fallback.id && fallback.id !== fast.id);
+  const firstPath = { points: [{ x: 1, y: 1 }, { x: 2, y: 2 }], start: true, end: true, stroke: '#111', width: 3 };
+  const fallbackPath = { ...firstPath, stroke: '#258' };
+  let edited = writeArrow(stabilized, 'API', 'DB', firstPath, fast.id);
+  edited = writeArrow(edited, 'API', 'DB', fallbackPath, fallback.id);
+  edited = writeRelationship(edited, ['API', 'DB'], ['DB', 'API'], '-->', 'Returns', fast.id);
+  const reopened = readFlowchart(edited);
+  assert.equal(reopened.relationships.find(({ key }) => key === fast.key)?.route?.stroke, '#111');
+  assert.equal(reopened.relationships.find(({ key }) => key === fallback.key)?.route?.stroke, '#258');
+  assert.match(edited, /DB fast@-->\|Returns\| API/);
+  assert.match(removeRelationship(edited, ['DB', 'API'], fast.id), /API mermaidEdge\d+@-->\|fallback\| DB/);
+  assert.doesNotMatch(removeRelationship(edited, ['DB', 'API'], fast.id), /%% arrow fast /);
+  assert.equal(readFlowchart(resetCanvasFormatting(edited, source)).relationships[0].id, fast.id);
+
+  const unwrapped = removeNodes(edited, new Set(['Platform']));
+  assert.doesNotMatch(unwrapped, /direction TB|subgraph Platform/);
+  const diagram = readFlowchart(unwrapped);
+  assert.equal(diagram.subgraphs.get('Services')?.parent, undefined);
+  assert.deepEqual(diagram.relationships.map(({ id }) => id), [fast.id, fallback.id]);
+  assert.throws(() => readFlowchart(source.replace(/\s+end\s*$/, '\n')), /Unclosed flowchart subgraph/);
+});
+
+test('flowchart pair names with the same underscore join keep independent legacy routes', () => {
+  const initial = 'flowchart LR\nA_B --> C\nA --> B_C\n';
+  const route = { points: [{ x: 0, y: 0 }, { x: 1, y: 1 }], start: true, end: true, stroke: '#111', width: 1 };
+  const saved = writeArrow(writeArrow(initial, 'A_B', 'C', route), 'A', 'B_C', { ...route, width: 3 });
+  const { relationships } = readFlowchart(saved);
+  assert.deepEqual(relationships.map(({ route }) => route?.width), [1, 3]);
+});
+
+test('nested implicit subgraph IDs follow Mermaid closing order and unlinking keeps local nodes', () => {
+  const source = 'flowchart LR\nsubgraph Top group\n    subgraph Child group\n        A --> B\n    end\nend\nA --> C\n';
+  const diagram = readFlowchart(source);
+  assert.equal(diagram.subgraphs.get('subGraph0')?.parent, 'subGraph1');
+  const updated = removeRelationship(source, ['A', 'B']);
+  assert.match(updated, /subgraph Child group\n +A\n +B\n/);
+  assert.equal(readFlowchart(updated).membership.get('A'), 'subGraph0');
+  const withLayout = `${source}%% layout subGraph1 {"x":12,"y":34}\n`;
+  const unwrapped = removeNodes(withLayout, new Set(['subGraph0']));
+  assert.match(unwrapped, /subgraph subGraph1 \[Top group\]/);
+  assert.equal(readFlowchart(unwrapped).positions.get('subGraph1')?.x, 12);
+});
 
 test('redraw accepts subgraphs with a local direction', () => {
   const path = examplePath('flowchart');

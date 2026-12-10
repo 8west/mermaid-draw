@@ -5,7 +5,7 @@ type Range = { start: number; end: number };
 type Replacement = Range & { text: string };
 type Cell = Range & { id: string; name?: string; label?: string; span: number; grid?: Grid };
 type Link = Range & { id: string; from: string; to: string; operator: string; label?: string };
-type Grid = { cells: Cell[]; links: Link[]; columns?: number };
+type Grid = { cells: Cell[]; links: Link[]; columns?: number; closing?: number };
 type GridLayout = { width: number; height: number; cells: { cell: Cell; bounds: Bounds; nested?: GridLayout }[] };
 
 const namePattern = '[A-Za-z_][A-Za-z_0-9]*';
@@ -28,7 +28,8 @@ function parseBlocks(lines: string[], header: number) {
   let offset = 0;
   for (const [index, raw] of lines.entries()) {
     const body = raw.trim();
-    const start = offset + raw.length - raw.trimStart().length;
+    const lineStart = offset;
+    const start = lineStart + raw.length - raw.trimStart().length;
     const end = start + body.length;
     offset += raw.length + 1;
     if (index <= header || !body || (body.startsWith('%%') && !body.startsWith('%%{'))) continue;
@@ -37,6 +38,7 @@ function parseBlocks(lines: string[], header: number) {
       const parent = parents.pop();
       if (!parent || !scope.cells.length) return;
       parent.end = end;
+      scope.closing = lineStart;
       continue;
     }
     const columns = body.match(/^columns\s+(auto|[1-9]\d*)$/);
@@ -85,11 +87,12 @@ function parseBlocks(lines: string[], header: number) {
       while (/\s/.test(body[cursor] ?? '')) cursor++;
     }
   }
-  if (parents.length || !root.cells.length || links.some(({ from, to }) => !names.has(from) || !names.has(to))) return;
-  return { root, links };
+  if (parents.length || links.some(({ from, to }) => !names.has(from) || !names.has(to))) return;
+  return { root, links, names };
 }
 
 function layoutGrid(grid: Grid): GridLayout {
+  if (!grid.cells.length) return { width: 0, height: 0, cells: [] };
   const rows: { col: number; span: number; height: number; cell: Cell; nested?: GridLayout }[][] = [[]];
   const columns = grid.columns || Infinity;
   let column = 0;
@@ -155,25 +158,32 @@ function replaced(source: string, range: Range, replacements: Replacement[]) {
 
 /** Keep grid order in native block declarations and use IDs to retain links through a swap. */
 export function readBlockDiagram(source: string, lines: string[], header: number) {
-  const diagram = parseBlocks(lines, header);
-  if (!diagram) return;
+  const parsed = parseBlocks(lines, header);
+  if (!parsed) return;
+  const { root, links, names } = parsed;
   const cells = new Map<string, Bounds>();
+  const nodes = new Map<string, { name: string; scope: Grid }>();
+  const nestedGrids: { scope: Grid; bounds: Bounds }[] = [];
   const elements: Skeleton[] = [];
-  function draw(layout: GridLayout, x: number, y: number) {
+  function draw(scope: Grid, layout: GridLayout, x: number, y: number) {
     for (const { cell, bounds, nested } of layout.cells) {
       if (!nested && !cell.name) continue;
       const box = { ...bounds, x: x + bounds.x, y: y + bounds.y };
       cells.set(cell.id, box);
+      if (cell.name) nodes.set(cell.id, { name: cell.name, scope });
       const text = cell.label ?? (nested ? undefined : cell.name);
       elements.push({ type: 'rectangle', id: cell.id, ...box, roughness: 0, strokeWidth: 2,
         strokeStyle: nested ? 'dashed' : 'solid', strokeColor: nested ? '#495057' : '#364fc7',
         backgroundColor: nested ? 'transparent' : '#edf2ff', fillStyle: 'solid',
         label: labelOf(cell.id, text, nested ? 'top' : 'middle') });
-      if (nested) draw(nested, box.x + inset, box.y + inset + (text ? 26 : 0));
+      if (nested && cell.grid) {
+        draw(cell.grid, nested, box.x + inset, box.y + inset + (text ? 26 : 0));
+        nestedGrids.push({ scope: cell.grid, bounds: box });
+      }
     }
   }
-  draw(layoutGrid(diagram.root), 0, 0);
-  for (const link of diagram.links) elements.push(connect(link, cells.get(`block:${link.from}`)!, cells.get(`block:${link.to}`)!));
+  draw(root, layoutGrid(root), 0, 0);
+  for (const link of links) elements.push(connect(link, cells.get(`block:${link.from}`)!, cells.get(`block:${link.to}`)!));
 
   function moveTo(text: string, from: Cell, to: Cell) {
     if (!from.grid) return text;
@@ -186,11 +196,11 @@ export function readBlockDiagram(source: string, lines: string[], header: number
     return (prefix.trim() ? `\n${indent}` : '') + text + (suffix.trim() ? `\n${indent}` : '');
   }
 
-  function rewriteGrid(grid: Grid, edit: Edit): Replacement[] {
+  function rewriteGrid(grid: Grid, edit: Edit, additions: ReadonlyMap<Grid, string[]>): Replacement[] {
     const values = grid.cells.map((cell) => {
       const before = cell.label ?? (cell.grid ? undefined : cell.name);
       const name = before === undefined ? undefined : edit.label(cell.id, before, safeLabel);
-      const edits = cell.grid ? rewriteGrid(cell.grid, edit) : [];
+      const edits = cell.grid ? rewriteGrid(cell.grid, edit, additions) : [];
       if (name !== before) {
         const labelStart = cell.start + (cell.grid ? 'block:'.length : 0) + cell.name!.length;
         const labelEnd = labelStart + (cell.label === undefined ? 0 : cell.label.length + 4);
@@ -226,8 +236,47 @@ export function readBlockDiagram(source: string, lines: string[], header: number
       const name = edit.label(id, label, safeLabel);
       if (name !== label) changes.push({ start, end, text: source.slice(start, end).replace(/"[^"]*"/, () => `"${name}"`) });
     }
+    const statements = additions.get(grid);
+    if (statements?.length) {
+      const start = grid.closing ?? source.length;
+      const first = grid.cells[0]?.start;
+      const indent = first === undefined ? '    ' : source.slice(source.lastIndexOf('\n', first - 1) + 1, first);
+      const body = statements.map((statement) => indent + statement).join('\n');
+      const leading = start > 0 && source[start - 1] !== '\n' ? '\n' : '';
+      const trailing = grid.closing !== undefined || source.endsWith('\n') ? '\n' : '';
+      changes.push({ start, end: start, text: leading + body + trailing });
+    }
     return changes;
   }
 
-  return { elements, rewrite: (edit: Edit) => replaced(source, { start: 0, end: source.length }, rewriteGrid(diagram.root, edit)) };
+  return { elements, rewrite(edit: Edit) {
+    const additions = new Map<Grid, string[]>();
+    const linkedNodes = new Map(nodes);
+    function add(scope: Grid, statement: string) {
+      const statements = additions.get(scope);
+      if (statements) statements.push(statement);
+      else additions.set(scope, [statement]);
+    }
+    let number = 1;
+    for (const { id, type, x, y, width = 0, height = 0 } of edit.created) {
+      if (type !== 'rectangle') continue;
+      const centerX = x + width / 2;
+      const centerY = y + height / 2;
+      const parent = nestedGrids.find(({ bounds }) => centerX >= bounds.x && centerX <= bounds.x + bounds.width &&
+        centerY >= bounds.y && centerY <= bounds.y + bounds.height);
+      const scope = parent?.scope ?? root;
+      while (names.has(`Block${number}`)) number++;
+      const name = `Block${number++}`;
+      linkedNodes.set(id, { name, scope });
+      add(scope, name);
+    }
+    for (const { type, startBinding, endBinding } of edit.created) {
+      if (type !== 'arrow') continue;
+      const from = startBinding && linkedNodes.get(startBinding.elementId);
+      const to = endBinding && linkedNodes.get(endBinding.elementId);
+      if (!from || !to || from === to) throw new Error('Draw the connection between two different named blocks.');
+      add(from.scope === to.scope ? from.scope : root, `${from.name} --> ${to.name}`);
+    }
+    return replaced(source, { start: 0, end: source.length }, rewriteGrid(root, edit, additions));
+  } };
 }

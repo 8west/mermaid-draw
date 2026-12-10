@@ -355,9 +355,13 @@ function download() {
               @keydown="moveTab($event, 0)"
             ><span aria-hidden="true">&lt;/&gt;</span> SOURCE</button>
             <button v-for="{ key, diagram } in slots" :id="`editor-tab-${key}`" :key="key"
-              type="button" role="tab" :aria-selected="selected === key" :tabindex="selected === key ? 0 : -1"
+              type="button" role="tab" class="diagram-tab" :aria-selected="selected === key" :tabindex="selected === key ? 0 : -1"
+              :aria-labelledby="`editor-tab-title-${key}`" :aria-describedby="`editor-tab-type-${key}`"
               :aria-controls="`editor-panel-${key}`" @click="selectTab(key)" @keydown="moveTab($event, key)"
-            >{{ diagram.title }}</button>
+            >
+              <span :id="`editor-tab-title-${key}`" class="tab-title">{{ diagram.title }}</span>
+              <span :id="`editor-tab-type-${key}`" class="tab-type">{{ diagram.typeLabel }}</span>
+            </button>
           </div>
           <button v-if="activeSlot?.diagram.resettable" type="button" class="action secondary reset-styles"
             :disabled="!canResetStyles" @click="resetStyles"
@@ -486,13 +490,16 @@ main { display: flex; flex-direction: column; min-inline-size: 0; gap: 0.3rem; p
 .rename-preview ins { background: #e6f4ea; }
 .tabs-bar { position: relative; z-index: 1; display: flex; align-items: flex-end; }
 .tabs { display: flex; flex: 1 1 0; min-inline-size: 0; gap: 0.25rem; overflow-x: auto; padding: 0.3rem 0.35rem 0 0; }
-.tabs button { flex: 0 0 auto; border: 1px solid var(--border); border-radius: 0.42rem 0.42rem 0 0; color: var(--muted); background: var(--page); padding: 0.45rem 0.75rem; font: 630 0.85rem system-ui, sans-serif; cursor: pointer; }
+.tabs button { position: relative; flex: 0 0 auto; border: 1px solid var(--border); border-radius: 0.42rem 0.42rem 0 0; color: var(--muted); background: var(--page); padding: 0.45rem 0.75rem; font: 630 0.85rem system-ui, sans-serif; cursor: pointer; }
+.tabs .diagram-tab { display: grid; align-content: center; gap: 0.1rem; padding-block: 0.26rem; text-align: start; line-height: 1.15; }
+.tab-type { font-size: 0.74em; font-weight: 500; }
 .tabs button:hover { background: var(--neutral-strong); }
-.tabs button[aria-selected="true"] { background: var(--surface); color: var(--ink); border-block-end-color: var(--surface); box-shadow: inset 0 2px var(--accent); }
+.tabs button[aria-selected="true"] { background: var(--surface); color: var(--ink); border-block-end-color: var(--surface); }
+.tabs button[aria-selected="true"]::after { content: ''; position: absolute; inset: 0 0 auto; border-block-start: 2px solid var(--accent); border-radius: inherit; }
 .tabs button:focus-visible { outline-offset: -4px; }
 .tabs .source-tab { margin-inline-end: 0.2rem; background: #292929; color: white; font-size: 0.73rem; letter-spacing: 0.09em; }
 .tabs .source-tab:hover { background: #414141; }
-.tabs .source-tab[aria-selected="true"] { background: var(--ink); color: white; box-shadow: inset 0 2px var(--accent); }
+.tabs .source-tab[aria-selected="true"] { background: var(--ink); color: white; }
 .source-tab span { font-family: ui-monospace, monospace; }
 .diagnostics-toggle { display: grid; place-items: center; flex: none; inline-size: 2rem; block-size: 2rem; margin: 0.35rem; padding: 0; border: 1px solid var(--border); border-radius: 0.4rem; background: var(--surface); color: var(--muted); cursor: pointer; }
 .reset-styles { flex: none; margin: 0.35rem 0.15rem; }

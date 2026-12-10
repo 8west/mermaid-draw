@@ -123,6 +123,23 @@ flowchart LR
     Start[Carrier pickup] --> Done[Notify customer]
 ```
 
+## Parallel links in subgraphs
+
+```mermaid
+flowchart LR
+    subgraph Platform [Platform]
+        direction TB
+        subgraph Services [Services]
+            API[API]
+        end
+        DB[Database]
+        API fast@-->|fast path| DB
+        API -->|fallback| DB
+    end
+```
+
+Edit or delete one arrow and verify that the other keeps its label and route. Delete a subgraph outline to unwrap the group while preserving its nodes.
+
 ## Footer
 
 End of the order workflow. Keep this footer unchanged when exporting the diagrams.

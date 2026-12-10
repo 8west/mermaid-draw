@@ -47,12 +47,14 @@ let edgeEndpoints = new Map<string, {
   start: string;
   end: string;
   sourceEndpoints: [string, string];
+  sourceId?: string;
   label: string;
   startHead: boolean;
   endHead: boolean;
   snapshot: string;
 }>();
 let canvasExtrasBaseline = '';
+let flowchartEditingSource: string | undefined;
 let editor: Root | undefined;
 let api: ExcalidrawImperativeAPI | undefined;
 let mapped: ReturnType<typeof readMappedDiagram>;
@@ -148,7 +150,7 @@ async function applySource() {
       status.value = 'Source applied.';
       return;
     }
-    const { extras, diagram, converted, scene, files: sceneFiles } = await loadFlowchartScene(input);
+    const { extras, diagram, editingSource, sourceEdges, converted, scene, files: sceneFiles } = await loadFlowchartScene(input);
     if (!canvasHost.value || run !== applyRun) return;
     const next = new Map(scene.filter(({ id }) => diagram.nodeIds.has(id)).map((element) => [element.id, nodeSnapshot(element)]));
 
@@ -170,6 +172,7 @@ async function applySource() {
 
     // Install the new baseline before updateScene can notify onChange.
     mapped = undefined;
+    flowchartEditingSource = editingSource === diagram.source ? undefined : editingSource;
     nodes = next;
     nodeIds = new Map([...nodes.keys()].map((id) => [id, id]));
     // The converter emits each subgraph heading as a separate `${id}__title` shape.
@@ -191,6 +194,8 @@ async function applySource() {
     const byId = new Map(boundScene.map((element) => [element.id, element]));
     for (const element of converted) {
       if (element.type !== 'arrow' || !element.startBinding || !element.endBinding) continue;
+      const sourceEdge = sourceEdges.get(element.id);
+      if (!sourceEdge) continue;
       const arrow = byId.get(element.id);
       if (arrow?.type !== 'arrow') continue;
       const { elementId: start } = element.startBinding;
@@ -198,6 +203,7 @@ async function applySource() {
       const label = boundScene.find((candidate) => candidate.type === 'text' && candidate.containerId === arrow.id);
       edgeEndpoints.set(arrow.id, {
         start, end, sourceEndpoints: [start, end], label: label?.type === 'text' ? label.originalText : '',
+        sourceId: sourceEdge.id,
         startHead: Boolean(arrow.startArrowhead), endHead: Boolean(arrow.endArrowhead),
         snapshot: JSON.stringify(getArrowLayout(arrow, start, end)),
       });
@@ -301,7 +307,8 @@ function syncCanvas(elements: readonly ExcalidrawElement[], state: AppState, fil
   }
   const live = new Map(elements.filter(({ isDeleted }) => !isDeleted).map((element) => [element.id, element]));
   const deleted = new Set<string>();
-  let updated = applied.value;
+  const writeBase = flowchartEditingSource ?? applied.value;
+  let updated = writeBase;
   if (!state.editingTextElement) canvasError.value = '';
   let nodeAdded = false;
   let geometryWritten = false;
@@ -397,7 +404,7 @@ function syncCanvas(elements: readonly ExcalidrawElement[], state: AppState, fil
   for (const [id, edge] of edgeEndpoints) {
     const arrow = live.get(id);
     if (deleted.has(edge.start) || deleted.has(edge.end) || arrow?.type !== 'arrow') {
-      updated = removeRelationship(updated, edge.sourceEndpoints);
+      updated = removeRelationship(updated, edge.sourceEndpoints, edge.sourceId);
       removedEdges.add(id);
       continue;
     }
@@ -411,13 +418,13 @@ function syncCanvas(elements: readonly ExcalidrawElement[], state: AppState, fil
     const syntax = getRelationshipSyntax(edge.start, edge.end, startHead, endHead, route);
     try {
       if (relationshipChanged) {
-        updated = writeRelationship(updated, edge.sourceEndpoints, syntax.endpoints, syntax.operator, label);
+        updated = writeRelationship(updated, edge.sourceEndpoints, syntax.endpoints, syntax.operator, label, edge.sourceId);
       }
     } catch (failure) {
       canvasError.value = failure instanceof Error ? failure.message : String(failure);
       continue;
     }
-    updated = writeArrow(updated, ...syntax.endpoints, syntax.route);
+    updated = writeArrow(updated, ...syntax.endpoints, syntax.route, edge.sourceId);
     edge.sourceEndpoints = syntax.endpoints;
     edge.startHead = startHead;
     edge.endHead = endHead;
@@ -450,7 +457,11 @@ function syncCanvas(elements: readonly ExcalidrawElement[], state: AppState, fil
       }
     }
   }
-  const deletedElements = new Set([...removedEdges, ...elements.filter(({ isDeleted }) => isDeleted).map(({ id }) => id)]);
+  const removedOwned = new Set(removedEdges);
+  for (const [title, owner] of subgraphTitleOwners) {
+    if (deleted.has(owner)) removedOwned.add(title);
+  }
+  const deletedElements = new Set([...removedOwned, ...elements.filter(({ isDeleted }) => isDeleted).map(({ id }) => id)]);
   const extras = [...live.values()].filter((element) => !nodes.has(element.id) && !edgeEndpoints.has(element.id)
     && !subgraphTitleOwners.has(element.id)
     && !(element.type === 'text' && element.containerId && subgraphTitleOwners.has(element.containerId))
@@ -462,7 +473,8 @@ function syncCanvas(elements: readonly ExcalidrawElement[], state: AppState, fil
     updated = writeCanvasExtras(updated, remappedExtras, files);
     canvasExtrasBaseline = nextExtras;
   }
-  if (updated === applied.value) return;
+  if (updated === writeBase) return;
+  flowchartEditingSource = undefined;
   applied.value = updated;
   const change = deleted.size ? 'Node deletion' : nodeAdded ? 'New node' : labelWritten ? 'Node label'
     : removedEdges.size ? 'Relationship deletion' : geometryWritten ? 'Node layout' : styleWritten ? 'Node style'
@@ -470,10 +482,10 @@ function syncCanvas(elements: readonly ExcalidrawElement[], state: AppState, fil
   status.value = `${change} written to Mermaid. ${nodes.size} nodes.`;
 
   for (const id of removedEdges) edgeEndpoints.delete(id);
-  if (removedEdges.size && api) {
+  if (removedOwned.size && api) {
     api.updateScene({
-      elements: elements.map((element) => removedEdges.has(element.id)
-        || (element.type === 'text' && element.containerId && removedEdges.has(element.containerId))
+      elements: elements.map((element) => removedOwned.has(element.id)
+        || (element.type === 'text' && element.containerId && removedOwned.has(element.containerId))
         ? { ...element, isDeleted: true } : element),
       captureUpdate: CaptureUpdateAction.NEVER,
     });

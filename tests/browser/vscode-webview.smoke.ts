@@ -88,7 +88,10 @@ test('the VS Code webview syncs canvas and document edits without echoes', { tim
     const page = await open('flowchart.md', markdown);
     const eol = markdown.includes('\r\n') ? '\r\n' : '\n';
     await page.getByRole('tab', { name: 'Receive the order', exact: true }).click();
-    assert.deepEqual(await page.getByRole('tab').allTextContents(), examples.diagrams.map(({ title }) => title));
+    assert.deepEqual(await page.getByRole('tab').locator('.tab-title').allTextContents(), examples.diagrams.map(({ title }) => title));
+    assert.deepEqual(await page.getByRole('tab').locator('.tab-type').allTextContents(), examples.diagrams.map(({ typeLabel }) => typeLabel));
+    const firstTab = page.getByRole('tab', { name: 'Receive the order', exact: true });
+    assert.equal(await firstTab.getAttribute('aria-describedby'), await firstTab.locator('.tab-type').getAttribute('id'));
     await canvas(page).waitFor();
     await page.evaluate(() => document.fonts.ready);
     assert.ok(await page.evaluate(() => [...document.fonts].some(

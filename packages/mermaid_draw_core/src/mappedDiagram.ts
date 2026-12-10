@@ -12,17 +12,22 @@ type Colors = { strokeColor?: string; backgroundColor?: string };
 type CanvasElement = Point & Colors & ConnectorAppearance & {
   id: string; originalText?: string; isDeleted?: boolean; fillStyle?: string; roundness?: ExcalidrawElement['roundness'];
   fontSize?: number; fontFamily?: number; textAlign?: string; verticalAlign?: string;
+  type?: ExcalidrawElement['type']; width?: number; height?: number;
+  startBinding?: { elementId: string } | null; endBinding?: { elementId: string } | null;
+  points?: readonly (readonly [number, number])[];
 };
 type DiagramColors = { fill?: string; stroke?: string; color?: string };
 type Statement = { line: number; id: string; text: string };
-type Participant = Statement & { actor: boolean };
+type Participant = Statement & { actor: boolean; box?: number; createdBy?: string; destroyedBy?: string };
 type Activation = { line: number; kind: 'activate' | 'deactivate'; id: string };
-type SequenceRow = Statement & { from: string; to: string; operator: string; note?: string; activations?: Activation[] };
+type SequenceRow = Statement & { from: string; to: string; operator: string; note?: string; activations?: Activation[];
+  number?: number; lifecycle?: boolean; centralFrom?: boolean; centralTo?: boolean };
 type TimedSequenceRow = SequenceRow & { defaultY: number };
 type SequenceRegion = { rows: TimedSequenceRow[]; minY: number; maxY: number };
-type FragmentMarker = Statement & { kind: 'loop' | 'alt' | 'else'; y: number };
+type FragmentMarker = Statement & { kind: 'loop' | 'alt' | 'else' | 'opt' | 'par' | 'and' | 'critical' | 'option' | 'break'; y: number };
 type SequenceFragment = { start: FragmentMarker; dividers: FragmentMarker[]; endY: number; depth: number };
-type ClassBox = Statement & { members: Statement[] };
+type ClassBox = Statement & { members: Statement[]; closingLine?: number; namespace?: string };
+type ClassNamespace = { path: string; name: string; title: string; parent?: string; line?: number; end?: number };
 type Relationship = SequenceRow & { left?: string; right?: string };
 type FillStyle = 'solid' | 'hachure' | 'cross-hatch' | 'zigzag';
 type NoteTextStyle = Partial<Pick<ExcalidrawTextElement, 'fontSize' | 'fontFamily' | 'textAlign' | 'verticalAlign' | 'opacity'>>;
@@ -73,11 +78,32 @@ function readNoteFormatting(line?: string): NoteFormatting | undefined {
 
 const identifier = '[A-Za-z_][\\w-]*';
 const participantPattern = new RegExp(`^(participant|actor)\\s+(${identifier})(?:\\s+as\\s+(.+))?$`);
-const messagePattern = new RegExp(`^(${identifier}?)[ \\t]*(-->>|->>|-->|->)([+-]?)[ \\t]*(${identifier})[ \\t]*:[ \\t]*(.+)$`);
+const sequenceOperators = ['<<-->>', '<<->>', '-->>', '->>', '-->', '->', '--x', '-x', '--)', '-)',
+  '--|\\', '-|\\', '--|/', '-|/', '/|--', '/|-', '\\|--', '\\|-', '--\\\\', '-\\\\',
+  '--//', '-//', '//--', '//-', '\\\\--', '\\\\-'];
+const messagePattern = new RegExp(`^(${identifier}?)[ \\t]*(\\(\\))?[ \\t]*(${sequenceOperators.map((op) => op.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('|')})(\\(\\))?([+-]?)[ \\t]*(${identifier})[ \\t]*:[ \\t]*(.+)$`);
 const activationPattern = new RegExp(`^(activate|deactivate)\\s+(${identifier})$`);
 const notePattern = new RegExp(`^Note\\s+(left of|right of|over)\\s+(${identifier})(?:\\s*,\\s*(${identifier}))?\\s*:\\s*(.+)$`, 'i');
-const fragmentPattern = /^(loop|alt|else)(?:[ \t]+(.+))?$/;
+const fragmentPattern = /^(loop|alt|else|opt|par|and|critical|option|break)(?:[ \t]+(.+))?$/;
+const fragmentParent = new Map([['else', 'alt'], ['and', 'par'], ['option', 'critical']]);
+// Match the native box parser for CSS named colors even when reading the source outside a browser.
+const sequenceBoxColors = new Set(`
+  aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood
+  cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson currentcolor cyan darkblue darkcyan
+  darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred
+  darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue
+  dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green
+  greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon
+  lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon
+  lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta
+  maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen
+  mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab
+  orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhippuff peachpuff peru pink
+  plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell
+  sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato transparent
+  turquoise violet wheat white whitesmoke yellow yellowgreen`.trim().split(/\s+/));
 const classPattern = new RegExp(`^class\\s+(${identifier})(?:\\["([^"\\]]+)"\\])?\\s*(\\{)?$`);
+const namespacePattern = new RegExp(`^namespace\\s+(${identifier}(?:\\.${identifier})*)(?:\\s*\\["([^"\\]]+)"\\])?\\s*\\{$`);
 const classNotePattern = new RegExp(`^note\\s+(?:for\\s+(${identifier})\\s+)?"([^"]+)"$`);
 const memberPattern = /^[+#~$()\w \t.,[\]<>?:-]+$/;
 const relationPattern = new RegExp(`^(${identifier}?)(?:\\s+"([^"]+)")?\\s*(<\\|--|--\\|>|<\\|\\.\\.|\\.\\.\\|>|\\*--|--\\*|o--|--o|<--|-->|<\\.\\.|\\.\\.>|--|\\.\\.)\\s*(?:"([^"]+)"\\s*)?(${identifier})(?:\\s*:\\s*(.+))?$`);
@@ -125,8 +151,8 @@ const shapeStyle = { roughness: 0, strokeWidth: 2 } as const;
 const textWidth = (text: string) => Math.ceil(text.length * 10);
 const group = (id: string) => [`group:${id}`];
 
-function text(id: string, value: string, x: number, y: number, groupId: string): Skeleton {
-  return { type: 'text', id, x, y, text: value, fontSize: 16, fontFamily: 3, groupIds: group(groupId) };
+function text(id: string, value: string, x: number, y: number, groupId: string) {
+  return { type: 'text' as const, id, x, y, text: value, fontSize: 16, fontFamily: 3 as const, groupIds: group(groupId) };
 }
 
 function box(id: string, x: number, y: number, width: number, height: number, strokeStyle: 'solid' | 'dashed' = 'solid') {
@@ -163,6 +189,7 @@ export type Edit = {
   noteTextStyle(id: string, saved?: NoteTextStyle): NoteTextStyle | undefined;
   roundness(id: string): NoteFormatting['roundness'];
   removed(id: string): boolean;
+  created: readonly CanvasElement[];
 };
 
 function mapping(source: string, elements: Skeleton[], rewrite: (edit: Edit) => string) {
@@ -217,6 +244,7 @@ function mapping(source: string, elements: Skeleton[], rewrite: (edit: Edit) => 
           return value === null ? null : { type: 3 };
         },
         removed: (id) => !live.has(id),
+        created: [...live.values()].filter(({ id }) => !base.has(id)),
       });
       if (updated !== source && !readMappedDiagram(updated)) throw new Error('This edit would leave the supported Mermaid syntax.');
       return updated;
@@ -226,6 +254,7 @@ function mapping(source: string, elements: Skeleton[], rewrite: (edit: Edit) => 
 
 function readSequence(source: string, lines: string[], header: number) {
   const people = new Map<string, Participant>();
+  const boxes = new Map<number, { title: string; color?: string }>();
   const rows: TimedSequenceRow[] = [];
   const positions = new Map<string, Point & { line: number }>();
   const styles = new Map<string, { line: number; colors: DiagramColors }>();
@@ -236,6 +265,17 @@ function readSequence(source: string, lines: string[], header: number) {
   const regions = [region];
   let nextY = 100;
   let attached: string | undefined;
+  let participantBox: number | undefined;
+  let lifecycle: { kind: 'create' | 'destroy'; target: string } | undefined;
+  let numbering = false;
+  let messageNumber = 1;
+  let numberStep = 1;
+  const splitRows = (padding = 0) => {
+    region.maxY = nextY - 25;
+    nextY += padding;
+    region = { rows: [], minY: nextY - 20, maxY: Infinity };
+    regions.push(region);
+  };
   const implicit = (id: string) => {
     if (!people.has(id)) people.set(id, { id, line: -1, text: id, actor: false });
   };
@@ -271,8 +311,52 @@ function readSequence(source: string, lines: string[], header: number) {
     }
     attached = undefined;
     if (!body || body.startsWith('%%')) continue;
+    const message = body.match(messagePattern);
+    if (lifecycle && !message) return undefined;
+    const number = body.match(/^autonumber(?:\s+(off|\d+(?:\.\d{1,2})?|\.\d{1,2})(?:\s+(\d+(?:\.\d{1,2})?|\.\d{1,2}))?)?$/);
+    if (number) {
+      if (participantBox !== undefined || (number[2] && number[1] === 'off')) return undefined;
+      numbering = number[1] !== 'off';
+      if (numbering && number[1]) {
+        messageNumber = Number(number[1]) || messageNumber;
+        numberStep = Number(number[2] ?? 1) || numberStep;
+      }
+      if (!Number.isFinite(messageNumber) || !Number.isFinite(numberStep)) return undefined;
+      if (region.rows.length) splitRows();
+      continue;
+    }
+    const boxMarker = body.match(/^box(?:[ \t]+(.+))?$/);
+    if (boxMarker) {
+      if (participantBox !== undefined || rows.length || fragmentStack.length) return undefined;
+      const contents = boxMarker[1] ?? '';
+      const colorLabel = contents.match(/^((?:rgba?|hsla?)\s*\([^)]*\)|[a-z]+)(?:\s+(.*))?$/i);
+      const candidate = colorLabel?.[1];
+      const isColor = candidate && (candidate.includes('(') || sequenceBoxColors.has(candidate.toLowerCase()));
+      boxes.set(line, { title: isColor ? colorLabel?.[2] ?? '' : contents, color: isColor ? candidate : undefined });
+      participantBox = line;
+      continue;
+    }
+    if (body === 'end' && participantBox !== undefined) {
+      participantBox = undefined;
+      continue;
+    }
+    const create = body.startsWith('create ') && body.slice(7).match(participantPattern);
+    const destroy = body.match(new RegExp(`^destroy\\s+(${identifier})$`));
+    if (create || destroy) {
+      if (participantBox !== undefined) return undefined;
+      const target = create ? create[2] : destroy![1];
+      if (create) {
+        if (people.has(target) || (create[3] && !simpleText(create[3]))) return undefined;
+        people.set(target, { line, id: target, text: create[3] ?? target, actor: create[1] === 'actor' });
+        attached = `participant:${target}`;
+      }
+      lifecycle = { kind: create ? 'create' : 'destroy', target };
+      splitRows();
+      continue;
+    }
     const fragment = body.match(fragmentPattern);
     if (fragment || body === 'end') {
+      if (participantBox !== undefined) return undefined;
       const owner = fragmentStack.at(-1);
       const y = nextY - 14;
       if (fragment) {
@@ -280,8 +364,9 @@ function readSequence(source: string, lines: string[], header: number) {
         const text = fragment[2] ?? '';
         if (text && !simpleText(text)) return undefined;
         const marker = { line, id: `fragment:${line}`, kind, text, y };
-        if (kind === 'else') {
-          if (owner?.start.kind !== 'alt') return undefined;
+        const parent = fragmentParent.get(kind);
+        if (parent) {
+          if (!owner || owner.start.kind !== parent) return undefined;
           owner.dividers.push(marker);
         } else {
           fragmentStack.push({ start: marker, dividers: [], depth: fragmentStack.length });
@@ -307,30 +392,50 @@ function readSequence(source: string, lines: string[], header: number) {
       continue;
     }
     const person = body.match(participantPattern);
-    if (person && regions.length === 1 && !rows.length && !people.has(person[2]) && (!person[3] || simpleText(person[3]))) {
+    if (person && !rows.length && !fragmentStack.length && !people.has(person[2]) && (!person[3] || simpleText(person[3]))) {
       const [, kind, id, alias] = person;
-      people.set(id, { line, id, text: alias ?? id, actor: kind === 'actor' });
+      people.set(id, { line, id, text: alias ?? id, actor: kind === 'actor', box: participantBox });
       attached = `participant:${id}`;
       continue;
     }
-    const message = body.match(messagePattern);
     const note = body.match(notePattern);
-    if (message && simpleText(message[5])) {
-      const [, from, operator, marker, to, text] = message;
+    if (participantBox !== undefined) return undefined;
+    if (message && simpleText(message[7])) {
+      const [, from, centralFrom, operator, centralTo, marker, to, text] = message;
       implicit(from);
       implicit(to);
-      const row: SequenceRow = { line, id: `row:${line}`, from, to, operator, text };
+      const row: SequenceRow = { line, id: `row:${line}`, from, to, operator, text, centralFrom: Boolean(centralFrom), centralTo: Boolean(centralTo) };
+      if (people.get(from)?.destroyedBy || people.get(to)?.destroyedBy) return undefined;
+      if (numbering) row.number = messageNumber;
+      // Mermaid increments the counter on hidden messages too. `off` only hides the labels.
+      messageNumber = Math.round((messageNumber + numberStep) * 100) / 100;
+      if (lifecycle) {
+        const { target, kind } = lifecycle;
+        if (target !== to && (kind === 'create' || target !== from)) return undefined;
+        people.get(target)![kind === 'create' ? 'createdBy' : 'destroyedBy'] = row.id;
+        row.lifecycle = true;
+        lifecycle = undefined;
+      }
       if (marker) row.activations = [{ line, kind: marker === '+' ? 'activate' : 'deactivate', id: marker === '+' ? to : from }];
       addRow(row);
     } else if (note && simpleText(note[4]) && (!note[3] || note[1].toLowerCase() === 'over')) {
       const [, direction, from, to = from, text] = note;
       implicit(from);
       implicit(to);
+      if (people.get(from)?.destroyedBy || people.get(to)?.destroyedBy) return undefined;
       addRow({ line, id: `row:${line}`, from, to, operator: '', note: direction.toLowerCase(), text });
     } else return undefined;
     attached = `row:${line}`;
+    // Keep the associated message in its source slot, including any following explicit activations.
+    if (region.rows.length > 1 && region.rows[0].lifecycle) {
+      const following = region.rows.pop()!;
+      const split = following.defaultY;
+      region.maxY = split - 25;
+      region = { rows: [following], minY: split - 20, maxY: Infinity };
+      regions.push(region);
+    }
   }
-  if (fragmentStack.length) return undefined;
+  if (fragmentStack.length || lifecycle || participantBox !== undefined) return undefined;
   const participants = [...people.values()];
   const gap = Math.max(220, ...participants.map(({ text }) => textWidth(text) + 60), ...rows.map(({ text }) => textWidth(text) + 50));
   const widthOf = (name: string) => Math.max(136, textWidth(name) + 24);
@@ -353,14 +458,36 @@ function readSequence(source: string, lines: string[], header: number) {
   })));
   const elements: Skeleton[] = [];
   const bottom = Math.max(nextY + 20, ...[...rowPositions.values()].map(({ y }) => y + 90));
-  for (const { id, text: name, actor, line } of participants) {
+  const personY = (person: Participant) => person.createdBy
+    ? rowPositions.get(person.createdBy)!.y - 24 : peopleGeometry.get(person.id)!.y;
+  for (const person of participants) {
+    const { id, text: name, actor, line, destroyedBy } = person;
     const key = `participant:${id}`;
-    const { x, y, center } = peopleGeometry.get(id)!;
+    const { x, center } = peopleGeometry.get(id)!;
+    const y = personY(person);
+    const bottomY = destroyedBy ? rowPositions.get(destroyedBy)!.y : Math.max(bottom, y + 96);
     const paint = appearance(key, name);
-    elements.push({ ...segment(`${key}:lifeline`, { x: center, y: y + 48 }, { x: center, y: Math.max(bottom, y + 96) },
+    elements.push({ ...segment(`${key}:lifeline`, { x: center, y: Math.min(y + 48, bottomY) }, { x: center, y: bottomY },
       { dashed: true, locked: true }), ...(paint.strokeColor && { strokeColor: paint.strokeColor }) });
     elements.push({ ...box(key, x, y, widthOf(name), 48), groupIds: [], locked: line < 0, ...paint,
       label: { ...paint.label, locked: line < 0 }, ...(actor ? { roundness: { type: 3 } } : {}) });
+    if (destroyedBy) {
+      for (const sign of [-1, 1]) elements.push(segment(`${key}:destroy:${sign}`,
+        { x: center - 7, y: bottomY - 7 * sign }, { x: center + 7, y: bottomY + 7 * sign }, { locked: true }));
+    }
+  }
+  const boxElements: Skeleton[] = [];
+  for (const [line, { title, color }] of boxes) {
+    const members = participants.filter((person) => person.box === line);
+    if (!members.length) continue;
+    const bounds = members.map(({ id, text }) => ({ x: peopleGeometry.get(id)!.x, width: widthOf(text) }));
+    const x = Math.min(...bounds.map((bound) => bound.x)) - 16;
+    const width = Math.max(...bounds.map((bound) => bound.x + bound.width)) - x + 16;
+    const y = Math.min(...members.map(personY)) - 38;
+    const id = `participant-box:${line}`;
+    boxElements.push({ ...box(id, x, y, width, bottom - y + 12, 'dashed'), groupIds: [], locked: true,
+      ...(color && color !== 'transparent' && { backgroundColor: color, fillStyle: 'solid', opacity: 32 }) });
+    if (title) elements.push({ ...text(`${id}:label`, title, x + 12, y + 9, id), groupIds: [] });
   }
   const rowY = (index: number) => rowPositions.get(rows[index].id)!.y;
   const open = new Map<string, number[]>();
@@ -382,10 +509,13 @@ function readSequence(source: string, lines: string[], header: number) {
   for (const { id, person, depth, from, to } of bars) {
     const top = rowY(from);
     const { center } = peopleGeometry.get(person)!;
-    elements.push({ ...box(id, center - 6 + depth * 6, top, 12, Math.max((to === undefined ? bottom : rowY(to)) - top, 24)),
+    const destroyedBy = people.get(person)?.destroyedBy;
+    const lifelineEnd = destroyedBy ? rowPositions.get(destroyedBy)!.y : bottom;
+    const end = Math.min(lifelineEnd, to === undefined ? bottom : rowY(to));
+    elements.push({ ...box(id, center - 6 + depth * 6, top, 12, Math.max(end - top, 24)),
       groupIds: [], locked: true, backgroundColor: '#e9ecef', fillStyle: 'solid' });
   }
-  rows.forEach(({ id, from, to, note, operator, text: label }) => {
+  rows.forEach(({ id, from, to, note, operator, text: label, number, centralFrom, centralTo }) => {
     const { x, y } = rowPositions.get(id)!;
     const a = peopleGeometry.get(from)!.center + x;
     const b = peopleGeometry.get(to)!.center + x;
@@ -396,23 +526,55 @@ function readSequence(source: string, lines: string[], header: number) {
       elements.push({ ...box(id, x, y, width, 40, 'dashed'), groupIds: [], ...paint });
     } else {
       const self = a === b;
-      elements.push({ ...segment(id, { x: a, y }, { x: b, y: self ? y + 24 : y }, {
-        heads: [null, operator.endsWith('>>') ? 'triangle' : null], dashed: operator.startsWith('--'),
+      const born = people.get(to)?.createdBy === id;
+      const direction = b >= a ? 1 : -1;
+      const target = born ? b - direction * widthOf(people.get(to)!.text) / 2 : b;
+      const endX = self ? a : target;
+      const endY = self ? y + 24 : y;
+      elements.push({ ...segment(id, { x: a, y }, { x: endX, y: endY }, {
+        heads: [operator.startsWith('<<') ? 'triangle' : null, operator.endsWith('>>') ? 'triangle' : operator.endsWith(')') ? 'arrow' : null],
+        dashed: operator.includes('--'),
         bend: self ? [[54, 0], [54, 24]] : undefined,
       }), ...paint, ...connectors.get(id)?.style });
+      if (operator.endsWith('x')) {
+        for (const sign of [-1, 1]) elements.push(segment(`${id}:cross:${sign}`,
+          { x: endX - 6, y: endY - 6 * sign }, { x: endX + 6, y: endY + 6 * sign }, { locked: true }));
+      }
+      const halfArrow = /[|\\/]/.test(operator);
+      if (halfArrow) {
+        const reverse = !operator.startsWith('-');
+        const x = reverse ? a : endX;
+        const tipY = reverse ? y : endY;
+        const vertical = operator.includes('/') === reverse ? -1 : 1;
+        elements.push(segment(`${id}:half-head`, { x: x + (reverse ? direction : -direction) * 11, y: tipY + vertical * 7 },
+          { x, y: tipY }, { locked: true }));
+      }
+      for (const [side, active, tipX, tipY] of [['start', centralFrom, a, y], ['end', centralTo, endX, endY]] as const) {
+        if (active) elements.push({ type: 'ellipse', id: `${id}:central:${side}`,
+          x: tipX - 4, y: tipY - 4, width: 8, height: 8, locked: true, ...shapeStyle });
+      }
+      if (number !== undefined) elements.push({ ...text(`${id}:number`, String(number), a + (direction > 0 ? 9 : -30),
+        y - 22, id), groupIds: [], locked: true, fontFamily: 2, fontSize: 13 });
     }
   });
   const markers = fragments.flatMap(({ start, dividers }) => [start, ...dividers]);
   if (fragments.length) addSequenceFrames(elements, fragments, markers);
+  elements.unshift(...boxElements);
   const formattingLines = new Set([...positions.values(), ...styles.values(), ...connectors.values()].map(({ line }) => line));
   const diagram = mapping(source, elements, (edit) => {
     const output = [...lines];
     const personCenter = ({ id }: Participant) => peopleGeometry.get(id)!.center + edit.movement(`participant:${id}`, 'x');
-    const canReorder = participants.every(({ line }) => line >= 0)
+    const canReorder = participants.every(({ line, createdBy }) => line >= 0 && !createdBy)
       && participants.some(({ id }) => edit.movement(`participant:${id}`, 'x'));
-    const sortedPeople = canReorder
-      ? [...participants].sort((a, b) => personCenter(a) - personCenter(b))
-      : participants;
+    const sortedPeople = [...participants];
+    if (canReorder) {
+      let start = 0;
+      for (let end = 1; end <= participants.length; end++) {
+        if (end < participants.length && participants[end].box === participants[start].box) continue;
+        sortedPeople.splice(start, end - start, ...participants.slice(start, end).sort((a, b) => personCenter(a) - personCenter(b)));
+        start = end;
+      }
+    }
     // Keep each row's metadata attached to its statement when source lines move.
     const withFormatting = (statement: string, id: string, target: string, position: Point, savePosition: boolean) => {
       const layout = positions.get(id);
@@ -444,7 +606,7 @@ function readSequence(source: string, lines: string[], header: number) {
       const id = `participant:${person.id}`;
       const label = edit.label(id, person.text);
       const statement = label === person.text ? lines[person.line] : lines[person.line].replace(
-        /^(\s*(?:actor|participant)\s+\S+).*?([ \t]*)$/, (_, prefix, trailing) => `${prefix} as ${label}${trailing}`);
+        /^(\s*(?:create\s+)?(?:actor|participant)\s+\S+).*?([ \t]*)$/, (_, prefix, trailing) => `${prefix} as ${label}${trailing}`);
       const { x, y } = peopleGeometry.get(person.id)!;
       const dx = edit.movement(id, 'x');
       const dy = edit.movement(id, 'y');
@@ -455,11 +617,15 @@ function readSequence(source: string, lines: string[], header: number) {
       const label = edit.label(marker.id, marker.text, simpleText, true);
       output[marker.line] = replaceText(lines[marker.line], marker.text, label);
     }
+    for (const [line, { title }] of boxes) {
+      if (title) output[line] = replaceText(lines[line], title, edit.label(`participant-box:${line}`, title));
+    }
     const removed = new Set([...formattingLines, ...rows.flatMap(({ line, activations = [] }) =>
       activations.filter((activation) => activation.line !== line).map((activation) => activation.line))]);
     for (const { rows, minY, maxY } of regions) {
-      const keptRows = rows.filter(({ id, line }) => {
+      const keptRows = rows.filter(({ id, line, lifecycle }) => {
         const deleted = edit.removed(id);
+        if (deleted && lifecycle) throw new Error('Remove the lifecycle directive and its message together in source.');
         if (deleted) removed.add(line);
         return !deleted;
       });
@@ -493,7 +659,7 @@ function addSequenceFrames(elements: Skeleton[], fragments: SequenceFragment[], 
       : [x, x + (element.width ?? 0)];
   });
   const leftEdge = Math.min(32, ...extents);
-  const rightEdge = Math.max(168, ...extents, ...markers.map(({ text }) => leftEdge + 72 + textWidth(text)));
+  const rightEdge = Math.max(168, ...extents, ...markers.map(({ kind, text }) => leftEdge + Math.max(72, kind.length * 10 + 24) + textWidth(text)));
   const deepest = Math.max(...fragments.map(({ depth }) => depth));
   const frames: Skeleton[] = [];
   const labels: Skeleton[] = [];
@@ -507,7 +673,7 @@ function addSequenceFrames(elements: Skeleton[], fragments: SequenceFragment[], 
     }
     for (const { id, kind, text: label, y } of [start, ...dividers]) {
       labels.push({ ...text(`${id}:keyword`, kind, x + 8, y + 8, id), groupIds: [], locked: true });
-      if (label) labels.push({ ...text(`${id}:label`, label, x + 60, y + 8, id), groupIds: [] });
+      if (label) labels.push({ ...text(`${id}:label`, label, x + Math.max(60, kind.length * 10 + 12), y + 8, id), groupIds: [] });
     }
   }
   elements.unshift(...frames);
@@ -526,6 +692,8 @@ function replaceText(line: string, before: string, after: string) {
 
 function readClasses(source: string, lines: string[], header: number) {
   const classes = new Map<string, ClassBox>();
+  const namespaces = new Map<string, ClassNamespace>();
+  const scopes: ClassNamespace[] = [];
   const relations: Relationship[] = [];
   const notes: (Statement & { target?: string; raw: string; formatting?: NoteFormatting })[] = [];
   const positions = new Map<string, Point & { line: number }>();
@@ -549,9 +717,33 @@ function readClasses(source: string, lines: string[], header: number) {
       continue;
     }
     if (block) {
-      if (body === '}') block = undefined;
-      else if (memberText(body)) block.members.push({ id: `member:${line}`, line, text: body });
+      if (body === '}') {
+        block.closingLine = line;
+        block = undefined;
+      } else if (memberText(body)) block.members.push({ id: `member:${line}`, line, text: body });
       else return undefined;
+      continue;
+    }
+    const namespace = body.match(namespacePattern);
+    if (namespace) {
+      if (namespace[2] && !simpleText(namespace[2])) return undefined;
+      let parent = scopes.at(-1)?.path;
+      const segments = namespace[1].split('.');
+      for (const [index, name] of segments.entries()) {
+        const path = parent ? `${parent}.${name}` : name;
+        const scope: ClassNamespace = namespaces.get(path) ?? { path, name, title: name, parent };
+        namespaces.set(path, scope);
+        parent = path;
+        if (index === segments.length - 1) {
+          if (scope.line !== undefined) return undefined;
+          Object.assign(scope, { line, title: namespace[2] ?? name });
+          scopes.push(scope);
+        }
+      }
+      continue;
+    }
+    if (body === '}' && scopes.length) {
+      scopes.pop()!.end = line;
       continue;
     }
     const declaration = body.match(classPattern);
@@ -574,7 +766,7 @@ function readClasses(source: string, lines: string[], header: number) {
       const [, id, alias, opens] = declaration;
       const target = ensureClass(id);
       if (target.line >= 0) return undefined;
-      Object.assign(target, { line, text: alias ?? id });
+      Object.assign(target, { line, text: alias ?? id, namespace: scopes.at(-1)?.path });
       if (opens) block = target;
     } else if (relation && (!relation[6] || simpleText(relation[6]))) {
       const [, from, left, operator, right, to, label = ''] = relation;
@@ -588,12 +780,16 @@ function readClasses(source: string, lines: string[], header: number) {
       ensureClass(member[1]).members.push({ id: `member:${line}`, line, text: member[2] });
     } else return undefined;
   }
-  if (block || [...styles.keys()].some((id) => !classes.has(id)) ||
+  if (block || scopes.length || [...styles.keys()].some((id) => !classes.has(id)) ||
     notes.some(({ target }) => target !== undefined && !classes.has(target))) return undefined;
   const elements: Skeleton[] = [];
   let offset = 0;
   const geometry = new Map<string, Point & { width: number; height: number }>();
-  for (const { id, text: name, members } of classes.values()) {
+  const childrenOf = (parent?: string) => [...namespaces.values()].filter((scope) => scope.parent === parent);
+  const membersOf = (path?: string) => [...classes.values()].filter((entry) => entry.namespace === path);
+  const orderedClasses = (path?: string): ClassBox[] =>
+    [...membersOf(path), ...childrenOf(path).flatMap(({ path }) => orderedClasses(path))];
+  for (const { id, text: name, members } of orderedClasses()) {
     const key = `class:${id}`;
     const width = Math.max(144, ...[name, ...members.map(({ text }) => text)].map((value) => textWidth(value) + 24));
     const height = 40 + members.length * 25;
@@ -612,6 +808,25 @@ function readClasses(source: string, lines: string[], header: number) {
       ...text(`${id}:label`, member, x + 12, y + 41 + i * 25, key), ...ink,
     }));
   }
+  const namespaceBounds = new Map<string, Point & { width: number; height: number }>();
+  const frames: Skeleton[] = [];
+  function drawNamespace(scope: ClassNamespace): Point & { width: number; height: number } {
+    const { path, title, line } = scope;
+    const bounds = [...membersOf(path).map(({ id }) => geometry.get(id)!), ...childrenOf(path).map(drawNamespace)];
+    const hasMembers = bounds.length > 0;
+    const x = hasMembers ? Math.min(...bounds.map((b) => b.x)) - 24 : offset;
+    const y = hasMembers ? Math.min(...bounds.map((b) => b.y)) - 40 : 0;
+    const width = Math.max(144, textWidth(title) + 32, ...bounds.map((b) => b.x + b.width + 24 - x));
+    const height = Math.max(80, ...bounds.map((b) => b.y + b.height + 24 - y));
+    if (!hasMembers) offset += width + 140;
+    const id = `namespace:${path}`;
+    const frame = { x, y, width, height };
+    namespaceBounds.set(path, frame);
+    frames.unshift({ ...box(id, x, y, width, height, 'dashed'), groupIds: [], locked: !hasMembers });
+    elements.push({ ...text(`${id}:label`, title, x + 12, y + 9, id), groupIds: [], locked: line === undefined, fontFamily: 2 });
+    return frame;
+  }
+  childrenOf().forEach(drawNamespace);
   for (const { id, from, to, operator, left, right, text: label } of relations) {
     const a = geometry.get(from)!;
     const b = geometry.get(to)!;
@@ -658,11 +873,45 @@ function readClasses(source: string, lines: string[], header: number) {
       label: { ...sequenceLabel(id, label), ...formatting?.text, ...(colors?.color && { strokeColor: colors.color }) } });
     noteY += height + 32;
   }
+  elements.unshift(...frames);
   const diagram = mapping(source, elements, (edit) => {
     const output = [...lines];
     const added: string[] = [];
-    for (const { id, line, text: name, members } of classes.values()) {
+    const removed = new Set<number>();
+    const deleted = new Set([...classes.keys()].filter((id) => edit.removed(`class:${id}`)));
+    const survivingRelations = new Set(relations.filter(({ id, from, to }) =>
+      !deleted.has(from) && !deleted.has(to) && !edit.removed(id)));
+    const endpoints = new Set([...survivingRelations].flatMap(({ from, to }) => [from, to]));
+    const classIds = new Map<string, string>();
+    const classBounds = new Map<string, Point & { width: number; height: number }>();
+    const scopedAdditions = new Map<number, string[]>();
+    function namespaceMovement(path: string | undefined, axis: keyof Point): number {
+      if (!path) return 0;
+      return edit.movement(`namespace:${path}`, axis) + namespaceMovement(namespaces.get(path)?.parent, axis);
+    }
+    for (const { path, name, title, line } of namespaces.values()) {
+      if (line === undefined) continue;
+      const label = edit.label(`namespace:${path}`, title);
+      if (label !== title) {
+        output[line] = lines[line].replace(/^(\s*namespace\s+[\w.-]+)(?:\s*\["[^"\]]+"\])?/, (_, prefix) =>
+          label === name ? prefix : `${prefix}["${label}"]`);
+      }
+    }
+    for (const { id, line, text: name, members, closingLine, namespace } of classes.values()) {
       const key = `class:${id}`;
+      const position = positions.get(id);
+      if (deleted.has(id)) {
+        removed.add(line);
+        if (closingLine !== undefined) removed.add(closingLine);
+        for (const member of members) removed.add(member.line);
+        if (position) removed.add(position.line);
+        const style = styles.get(id);
+        if (style) removed.add(style.line);
+        continue;
+      }
+      classIds.set(key, id);
+      classIds.set(`${key}:label`, id);
+      for (const member of members) classIds.set(`${member.id}:label`, id);
       const fill = edit.changedColor(key, 'backgroundColor');
       const stroke = edit.changedColor(key, 'strokeColor');
       const color = edit.changedColor(`${key}:label`, 'strokeColor');
@@ -675,16 +924,18 @@ function readClasses(source: string, lines: string[], header: number) {
         else added.push(directive);
       }
       const label = edit.label(key, name);
-      if (label !== name) {
-        const declaration = `class ${id}["${label}"]`;
+      // Relationships can be a class's only declaration. Keep the surviving box when its last link goes away.
+      const needsDeclaration = line < 0 && !members.length && !endpoints.has(id);
+      if (label !== name || needsDeclaration) {
+        const declaration = label === id ? `class ${id}` : `class ${id}["${label}"]`;
         if (line < 0) added.push(declaration);
         else output[line] = lines[line].replace(/^(\s*)class\s+[\w-]+(?:\["[^"]+"\])?/, (_, indent) => indent + declaration);
       }
       const { x, y } = geometry.get(id)!;
-      const nextX = Math.round(edit.coordinate(key, 'x'));
-      const nextY = Math.round(edit.coordinate(key, 'y'));
-      if (nextX !== Math.round(x) || nextY !== Math.round(y)) {
-        const position = positions.get(id);
+      const nextX = Math.round(edit.coordinate(key, 'x') + namespaceMovement(namespace, 'x'));
+      const nextY = Math.round(edit.coordinate(key, 'y') + namespaceMovement(namespace, 'y'));
+      classBounds.set(id, { ...geometry.get(id)!, x: nextX, y: nextY });
+      if (nextX !== Math.round(x) || nextY !== Math.round(y) || (needsDeclaration && !position)) {
         const metadata = `%% class-layout ${id} ${nextX} ${nextY}`;
         if (position) output[position.line] = metadata;
         else added.push(metadata);
@@ -694,14 +945,20 @@ function readClasses(source: string, lines: string[], header: number) {
         output[line] = replaceText(lines[line], text, label);
       }
     }
-    for (const { id, line, text } of relations) {
+    for (const relation of relations) {
+      const { id, line, text } = relation;
+      const saved = connectors.get(id);
+      if (!survivingRelations.has(relation)) {
+        removed.add(line);
+        if (saved) removed.add(line + 1);
+        continue;
+      }
       const label = edit.label(id, text, simpleText, Boolean(text));
       if (label !== text) {
         const offset = lines[line].lastIndexOf(text);
         output[line] = label ? replaceText(lines[line], text, label)
           : lines[line].slice(0, offset).replace(/[ \t]*:[ \t]*$/, '') + lines[line].slice(offset + text.length);
       }
-      const saved = connectors.get(id);
       const style = edit.connectorStyle(id, saved);
       if (style) {
         const comment = writeConnectorStyle(lines[line], style);
@@ -709,7 +966,12 @@ function readClasses(source: string, lines: string[], header: number) {
         else output[line] += `\n${comment}`;
       }
     }
-    for (const { id, line, text, raw, formatting } of notes) {
+    for (const { id, line, text, raw, formatting, target } of notes) {
+      if (target !== undefined && deleted.has(target)) {
+        removed.add(line);
+        if (formatting) removed.add(line + 1);
+        continue;
+      }
       const label = edit.label(id, text, classNoteText);
       if (label !== text) output[line] = replaceText(lines[line], raw, label.replaceAll('\n', '<br>'));
       const dx = edit.movement(id, 'x');
@@ -739,8 +1001,48 @@ function readClasses(source: string, lines: string[], header: number) {
         else output[line] += `\n${comment}`;
       }
     }
-    if (added.length) output.splice(output.at(-1) === '' ? output.length - 1 : output.length, 0, ...added);
-    return output.join('\n');
+    let number = 1;
+    for (const { id, type, x, y, width = 0, height = 0 } of edit.created) {
+      if (type !== 'rectangle') continue;
+      while (classes.has(`Class${number}`)) number++;
+      const name = `Class${number++}`;
+      classIds.set(id, name);
+      classBounds.set(name, { x, y, width, height });
+      const centerX = x + width / 2;
+      const centerY = y + height / 2;
+      const owner = [...namespaceBounds].find(([path, bounds]) => centerX >= bounds.x && centerX <= bounds.x + bounds.width &&
+        centerY >= bounds.y && centerY <= bounds.y + bounds.height && namespaces.get(path)?.end !== undefined);
+      const end = owner && namespaces.get(owner[0])?.end;
+      if (end === undefined) added.push(`class ${name}`);
+      else {
+        const indent = `${lines[end].match(/^[ \t]*/)?.[0] ?? ''}    `;
+        scopedAdditions.set(end, [...scopedAdditions.get(end) ?? [], `${indent}class ${name}`]);
+      }
+      added.push(`%% class-layout ${name} ${Math.round(x)} ${Math.round(y)}`);
+    }
+    const resolveEndpoint = (arrow: CanvasElement, end: boolean) => {
+      const binding = end ? arrow.endBinding : arrow.startBinding;
+      const bound = binding && classIds.get(binding.elementId);
+      if (bound) return bound;
+      const point = arrow.points?.at(end ? -1 : 0);
+      if (!point) return;
+      const x = arrow.x + point[0];
+      const y = arrow.y + point[1];
+      // Excalidraw may leave a tip inside a transparent class box unbound.
+      const targets = [...classBounds].filter(([, box]) => x >= box.x && x <= box.x + box.width &&
+        y >= box.y && y <= box.y + box.height);
+      if (targets.length === 1) return targets[0][0];
+    };
+    for (const arrow of edit.created) {
+      if (arrow.type !== 'arrow') continue;
+      const from = resolveEndpoint(arrow, false);
+      const to = resolveEndpoint(arrow, true);
+      if (!from || !to) throw new Error('Draw the relationship between two class boxes.');
+      added.push(`${from} --> ${to}`);
+    }
+    const remaining = output.flatMap((statement, line) => removed.has(line) ? [] : [...scopedAdditions.get(line) ?? [], statement]);
+    if (added.length) remaining.splice(remaining.at(-1) === '' ? remaining.length - 1 : remaining.length, 0, ...added);
+    return remaining.join('\n');
   });
   const formattingLines = new Set([...positions.values(), ...styles.values()].map(({ line }) => line));
   for (const { id, line } of relations) if (connectors.has(id)) formattingLines.add(line + 1);

@@ -30,6 +30,18 @@ for (const [type, header] of Object.entries({
   });
 }
 
+test('diagram types follow Mermaid headers, including read-only diagrams and frontmatter', () => {
+  const markdown = '## Queue\n```mermaid\n---\ntitle: Queue\n---\n%% keep\nstateDiagram-v2\n[*] --> Waiting\n```\n' +
+    '## Tasks\n```mermaid\ngantt\n    title Schedule\n```\n' +
+    '## System\n```mermaid\nC4Container\n```\n' +
+    '## Other\n```mermaid\nunknown\n```\n';
+  const { diagrams } = openDocument('types.md', markdown);
+  assert.deepEqual(diagrams.map(({ title, typeLabel }) => [title, typeLabel]), [
+    ['Queue', 'State'], ['Tasks', 'Gantt'], ['System', 'C4 Container'], ['Other', 'Unknown type'],
+  ]);
+  assert.equal(diagrams[1].editable, false);
+});
+
 test('one Markdown export combines edits without touching the rest of the file', () => {
   const path = examplePath('flowchart');
   const original = readFileSync(path, 'utf8').replace(/\r?\n/g, '\r\n');
@@ -43,7 +55,7 @@ test('one Markdown export combines edits without touching the rest of the file',
 });
 
 test('unsupported blocks keep their document index and are preserved even when another block changes', () => {
-  const original = '## Overview\n\nSome prose.\n\n~~~mermaid\nsequenceDiagram\nopt Retry\nA->>B: Ping\nend\n~~~\n\n'
+  const original = '## Overview\n\nSome prose.\n\n~~~mermaid\nsequenceDiagram\nrect rgb(0, 0, 0)\nA->>B: Ping\nend\n~~~\n\n'
     + '```mermaid\nflowchart LR\nA[Before]\n```\n';
   const document = openDocument('mixed.md', original);
   assert.deepEqual(document.diagrams.map(({ title, editable }) => [title, editable]), [

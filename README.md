@@ -16,23 +16,29 @@ MermaidDraw pairs an Excalidraw canvas with editable Mermaid source. It runs ent
 
 ## Supported documents and diagrams
 
-Open a standalone Mermaid file (`.mermaid`) or a Markdown document (`.md`, `.markdown`) with one tab per Mermaid code block. The web and VS Code editors support the same canvas operations:
+Open a standalone Mermaid file (`.mermaid`) or a Markdown document (`.md`, `.markdown`) with one tab per Mermaid code block. Each diagram tab shows its type beneath its name, including recognized read-only diagrams. The web and VS Code editors support the same canvas operations:
 
 | Diagram | Canvas support |
 | --- | --- |
-| Flowchart | Move and resize nodes, edit labels and relationships, and change node styling. |
-| Sequence (partial) | Edit aliases, message labels (`->>`, `-->>`, `->`, `-->`), single-line notes, and labels on `loop`, `alt`, and `else`. Change colors and positions. Drag rows past each other to reorder them within fragment boundaries. Participant reordering requires all participants to be explicitly declared. Activations (`activate`/`deactivate` and `+`/`-` shorthand) draw read-only bars and move with their message. |
-| Class (partial) | Edit class labels, existing members, relationship labels, and standalone or class-attached notes (including `<br>` line breaks). Move class boxes and change fill, outline, and text colors. Relationship lines, labels, and multiplicities follow class moves; their UML operators and multiplicities are preserved in source. Add classes or change relationship structure in source. |
+| Flowchart | Move and resize nodes, change styling, and edit parallel relationships independently. Delete a subgraph outline to unwrap the group. |
+| Sequence (partial) | Edit aliases, message and fragment labels, participant box titles, and single-line notes. Reorder messages inside their branch. Participant lifelines honor `create` and `destroy`, and message numbers follow `autonumber`. |
+| Class (partial) | Draw rectangles for classes and arrows for associations. Edit and move nested namespaces and their classes. Delete classes or individual relationships. Edit class labels, members, relationship labels, and notes. Move and color class boxes while preserving UML operators and multiplicities. |
 | State (partial) | Edit state and transition labels, move and color states, and style transition strokes. Add or delete states, transitions, and attached notes. Draw a dashed rectangle for a composite state and a dashed line inside it for a concurrent region. Drag existing states or connected selections into another composite or region, or out to the root. |
 | Entity relationship (partial) | Edit entity aliases, attributes, and relationship labels. Style relationship strokes. Add, move, color, or delete entities; add or delete relationships. Draw a dashed rectangle for a subgraph. Drag an entity fully inside a subgraph to change its membership, or clear all subgraphs to move it to the root. Drag a subgraph's border to nest the whole group inside another subgraph. |
 | Requirement (partial) | Edit declaration names and fields, move and color boxes, and edit or reconnect all seven relationship types. Double-click a title to rename it and update its relationships. Duplicate names are rejected. Draw a rectangle to add a requirement; new arrows default to `traces`. Change declaration kinds or create elements in source. |
 | C4 (partial) | Edit labels, technology/type, descriptions, relationships, positions, and styling in Context, Container, Component, Dynamic, and Deployment diagrams. Draw rectangles for new elements, dashed rectangles for boundaries, and arrows for `Rel` relationships. Unsupported C4 calls remain read-only. |
 | Quadrant chart (partial) | Rename points and drag their dots on the chart. Positions are written as native Mermaid `[x, y]` values. Edit chart headings and add points in source. |
-| Block diagram (partial) | Rename rectangular blocks and existing connection labels. Drop a block onto a sibling to swap their source order. Column spans, nested content, and link IDs travel with their declarations. |
+| Block diagram (partial) | Draw rectangles to add blocks and arrows to connect them. Rename blocks and connection labels. Drop a block onto a sibling to swap their source order. Column spans, nested content, and link IDs travel with their declarations. |
 
 Drag a quadrant dot to move it. Its coordinates stay between `0` and `1`. Double-click the point label to enter its group, then double-click again to edit the text. Edit axes and quadrant headings in **SOURCE**. [Quadrant chart example](tests/diagrams/quadrant.md#impact-and-effort)
 
-In a block diagram, drop the center of a block over a sibling in the same grid. Drag a composite by its border to swap the whole group. The grid reflows from the new declaration order. Use **SOURCE** to add blocks or links and change nesting or column counts. The canvas supports rectangular blocks, spacers, composites, and basic links. [Block diagram example](tests/diagrams/block.md#service-grid)
+In a block diagram, draw a rectangle to append a block to its grid. The rectangle's center decides which grid receives it. An arrow between two named blocks creates a Mermaid `-->` connection. Drop a block over a sibling to swap their order or drag a composite by its border to swap the whole group. Use **SOURCE** to change nesting or column counts. [Block diagram example](tests/diagrams/block.md#service-grid)
+
+In a class diagram, draw a rectangle to create a named class and an arrow between classes to add a Mermaid `-->` association. Select a class or connection and press **Delete**. Deleting a class also removes its connections and attached notes. Use source to change a relationship's UML operator or multiplicities. [Class diagram example](tests/diagrams/class.md#create-and-connect-classes)
+
+Select a namespace border to move the classes it contains. Double-click an explicit namespace title to change its display label. Draw a class inside a namespace to declare it there. Use source to add or restructure namespaces. [Namespace example](tests/diagrams/class.md#nested-namespaces)
+
+Flowchart arrows with the same endpoints can carry separate routes and labels. MermaidDraw assigns native edge IDs to unnamed parallel arrows when a canvas edit first changes the source. **Reset styles** clears the saved routes and keeps edge IDs. Deleting just a subgraph outline keeps its descendants and their links. Links to the deleted outline are removed. [Parallel links example](tests/diagrams/flowchart.md#parallel-links-in-subgraphs)
 
 For supported class, sequence, state, entity relationship, requirement, and C4 connectors, stroke color, width, pattern, opacity, and roughness are saved as Mermaid comments. These visual overrides do not change relationship or message semantics.
 
@@ -66,7 +72,7 @@ Other diagram types and blocks with unsupported syntax are shown as read-only so
 - Use the standalone web editor offline, or edit the same files in VS Code with live synchronization to the text document.
 - Use the experimental WebMCP tools to navigate the web editor and review flowchart node ID renames. In VS Code, use the bundled `/mermaid-draw` skill for metadata-aware source edits. See [Agent tools](docs/AgentTools.md).
 
-Sequence diagrams show `loop` and `alt` frames and dashed dividers for `else` branches. Double-click an existing condition label to edit it. Drag messages or notes past other rows in the same section to change their source order. The frame and divider positions follow the source, including nested fragments. Use **SOURCE** in the web editor or **Open Source Text** in VS Code to add or change fragment structure. [Sequence examples](tests/diagrams/sequence.md#nested-loop-and-alternatives)
+Sequence diagrams show `loop`, `opt`, `alt`, `par`, `critical`, and `break` frames. Dash dividers mark `else`, `and`, and `option` branches. Double-click a condition, branch, or participant box title to edit it. Messages support bidirectional, crossed, asynchronous, half-arrow, and central connection syntax. Activation bars, lifeline boundaries, and message numbers follow the Mermaid source. Add or restructure fragments, participant boxes, and lifecycle directives in source. [Sequence example](tests/diagrams/sequence.md#critical-work-and-participant-lifetimes)
 
 ## Quick start
 

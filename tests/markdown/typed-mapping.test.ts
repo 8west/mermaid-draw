@@ -27,6 +27,123 @@ function fixture(type: string, title: string) {
   return { document, original, diagram, mapping, scene: sceneOf(mapping) };
 }
 
+test('sequence boxes, critical options, break, lifetimes, numbering, and arrow heads round-trip', () => {
+  const { diagram, mapping, scene } = fixture('sequence', 'Critical work and participant lifetimes');
+  const labels = mapping.elements.filter(({ type }) => type === 'text');
+  assert.deepEqual(labels.filter(({ id }) => id?.endsWith(':number')).map(({ text }) => text), ['4', '6', '8', '10', '12', '18']);
+  assert.ok(labels.some(({ text }) => text === 'Clients'));
+  const arrows = mapping.elements.filter(({ type }) => type === 'arrow');
+  const [sync, cross, birth, notify, death] = arrows;
+  assert.deepEqual([sync.startArrowhead, sync.endArrowhead, notify.endArrowhead], ['triangle', 'triangle', 'arrow']);
+  assert.ok(mapping.elements.some(({ id }) => id === `${cross.id}:cross:1`));
+  assert.equal(mapping.elements.filter(({ id }) => id?.includes(':central:')).length, 2);
+  const worker = mapping.elements.find(({ id }) => id === 'participant:W')!;
+  const lifeline = mapping.elements.find((element) => element.type === 'line' && element.id === 'participant:W:lifeline')!;
+  assert.equal(worker.y + 24, birth.y);
+  assert.equal(lifeline.y + lifeline.height!, death.y);
+  const updated = mapping.update(scene, scene.map((element) => {
+    if (element.originalText === 'Recover') return { ...element, originalText: 'Retry' };
+    if (element.originalText === 'Clients') return { ...element, originalText: 'Web clients' };
+    if (element.id === 'participant:W:label') return { ...element, originalText: 'Queue worker' };
+    if (element.id === `${notify.id}:label`) return { ...element, originalText: 'Notify queue' };
+    return element;
+  }));
+  assert.equal(updated, diagram.source.replace('Aqua Clients', 'Aqua Web clients').replace('option Recover', 'option Retry')
+    .replace('actor W as Worker', 'actor W as Queue worker').replace('Notify service', 'Notify queue'));
+  assert.ok(readMappedDiagram(updated));
+  assert.throws(() => mapping.update(scene, scene.filter(({ id }) => id !== death.id)), /lifecycle directive/);
+  assert.equal(readMappedDiagram('sequenceDiagram\ncreate actor A\nB->>C: No creation\n'), undefined);
+});
+
+test('half-arrow syntax survives a canvas label edit', () => {
+  const { mapping, diagram, scene } = fixture('sequence', 'Half-arrow messages');
+  const arrows = mapping.elements.filter(({ type }) => type === 'arrow');
+  assert.equal(arrows.length, 8);
+  assert.equal(mapping.elements.filter(({ id }) => id?.endsWith(':half-head')).length, 8);
+  assert.equal(mapping.update(scene, scene.map((element) => element.originalText === 'Top'
+    ? { ...element, originalText: 'Top revised' } : element)), diagram.source.replace(': Top\n', ': Top revised\n'));
+});
+
+test('nested and dotted namespaces preserve class structure and connections through edits', () => {
+  const { mapping, scene, diagram, document, original } = fixture('class', 'Nested namespaces');
+  assert.ok(mapping.elements.some(({ id }) => id === 'namespace:Platform.Data'));
+  const namespace = mapping.elements.find(({ id }) => id === 'namespace:Platform.Services')!;
+  const moved = scene.map((element) => element.id === namespace.id ? { ...element, x: element.x + 40 }
+    : element.id === `${namespace.id}:label` ? { ...element, originalText: 'Background services' } : element);
+  const edited = mapping.update(scene, [...moved, { type: 'rectangle', id: 'drawn', x: namespace.x + 40, y: namespace.y + 20,
+    width: 10, height: 10 }]);
+  assert.match(edited, /namespace Services\["Background services"\] \{[\s\S]+\+run\(\)\s+\}\n\s+class Class1\n\s+\}/);
+  assert.match(edited, /Worker --> Repository\n%% class-layout Worker \d+ 0/);
+  const saved = document.save(new Map([[diagram.id, edited]]));
+  assert.equal(saved, original.replace(diagram.source, edited));
+  const reopened = readMappedDiagram(exampleNamed(openDocument(document.name, saved), diagram.title).source)!;
+  assert.ok(reopened.elements.some(({ id }) => id === 'class:Class1'));
+  assert.match(reopened.resetFormatting!(), /namespace Services\["Background services"\]/);
+});
+
+test('optional and parallel fragments keep editable labels and independent message order', () => {
+  const { mapping, scene, document, original, diagram } = fixture('sequence', 'Optional and parallel work');
+  const markers = Object.fromEntries(mapping.elements.flatMap((element) => element.type === 'text' && element.id?.endsWith(':keyword')
+    ? [[element.text, element.id]] : []));
+  assert.deepEqual(Object.keys(markers), ['par', 'and', 'opt']);
+  const arrowId = (name: string) => mapping.elements.find((element) => element.type === 'arrow' && element.label?.text === name)?.id;
+  const updated = mapping.update(scene, scene.map((element) => {
+    if (element.id === markers.opt.replace(':keyword', ':label')) return { ...element, originalText: 'Send progress' };
+    if (element.id === markers.par.replace(':keyword', ':label')) return { ...element, originalText: 'Read cache' };
+    if (element.id === markers.and.replace(':keyword', ':label')) return { ...element, originalText: 'Keep an audit trail' };
+    if (element.id === arrowId('Return status') || element.id === arrowId('Log status')) return { ...element, y: element.y - 180 };
+    return element;
+  }));
+  assert.match(updated.replace(/^\s*%% sequence-layout.*$/gm, ''),
+    /opt Send progress\s+par Read cache\s+S-->>C: Return status\s+C->>S: Request status\s+and Keep an audit trail\s+C->>S: Log status\b/);
+  const saved = document.save(new Map([[diagram.id, updated]]));
+  assert.equal(saved, original.replace(diagram.source, updated));
+  assert.ok(readMappedDiagram(exampleNamed(openDocument(document.name, saved), diagram.title).source));
+});
+
+test('adding and removing class boxes and associations preserves unrelated native syntax and metadata', () => {
+  const { mapping, scene, diagram } = fixture('class', 'Create and connect classes');
+  const added = mapping.update(scene, [...scene, { id: 'drawn', type: 'rectangle', x: 34, y: 145 },
+    { id: 'new-link', type: 'arrow', x: 0, y: 0, startBinding: { elementId: 'drawn' }, endBinding: { elementId: 'class:Product' } }]);
+  assert.equal(added, diagram.source + 'class Class1\n%% class-layout Class1 34 145\nClass1 --> Product\n');
+  const reopening = readMappedDiagram(added)!;
+  const reopened = sceneOf(reopening);
+  assert.equal(reopening.update(reopened, reopened.filter(({ id }) => id !== 'class:Class1')), diagram.source);
+  const arrow = reopening.elements.find((element) => element.type === 'arrow' && element.start?.id === 'class:Class1');
+  assert.ok(arrow);
+  assert.equal(reopening.update(reopened, reopened.filter(({ id }) => id !== arrow.id)),
+    diagram.source + 'class Class1\n%% class-layout Class1 34 145\n');
+  const product = mapping.elements.find((element) => element.type === 'rectangle' && element.id === 'class:Product')!;
+  const from = { x: 45, y: 170 };
+  const to = [product.x + 12 - from.x, product.y + 20 - from.y] as const;
+  assert.equal(mapping.update(scene, [...scene, { id: 'drawn', type: 'rectangle', x: 34, y: 145, width: 144, height: 40 },
+    { id: 'unbound', type: 'arrow', ...from, points: [[0, 0], to] }]), added);
+
+  const source = 'classDiagram\nclass Order {\n    +ship()\n    %% keep this comment\n}\n' +
+    'Order --> Receipt\n%% graph-transition-style strokeWidth:3\n%% note placement below\n' +
+    'note for Order "Remember"\n%% class-note {"x":12}\nstyle Order fill:red\n%% class-layout Order 20 30\n';
+  const withMetadata = readMappedDiagram(source)!;
+  const before = sceneOf(withMetadata);
+  const deleted = withMetadata.update(before, before.filter(({ id }) => id !== 'class:Order'));
+  assert.match(deleted, /%% keep this comment\n%% note placement below\nclass Receipt\n%% class-layout Receipt /);
+  assert.doesNotMatch(deleted, /Order|class-note|graph-transition-style|ship/);
+});
+
+test('block creation appends to the innermost grid and keeps existing spans and links', () => {
+  const { mapping, scene, diagram } = fixture('block', 'Service grid');
+  const entry = mapping.elements.find((element) => element.type === 'rectangle' && element.id === 'block:backend')!;
+  const source = mapping.update(scene, [...scene,
+    { id: 'created-block', type: 'rectangle', x: entry.x + 8, y: entry.y + 8, width: 20, height: 20 },
+    { id: 'created-connection', type: 'arrow', x: 0, y: 0, startBinding: { elementId: 'block:api' },
+      endBinding: { elementId: 'created-block' } },
+  ]);
+  assert.equal(source, diagram.source.replace('    end\n', '        Block1\n        api --> Block1\n    end\n'));
+  assert.ok(readMappedDiagram(source)?.elements.some(({ id }) => id === 'block:Block1'));
+  const empty = readMappedDiagram('block\n')!;
+  assert.equal(empty.update([], [{ id: 'new', type: 'rectangle', x: 0, y: 0 }]), 'block\n    Block1\n');
+  assert.throws(() => mapping.update(scene, [...scene, { id: 'floating', type: 'arrow', x: 0, y: 0 }]), /two different named blocks/);
+});
+
 test('quadrant point drags write normalized coordinates and preserve neighboring source', () => {
   const { mapping, scene, document, original, diagram } = fixture('quadrant', 'Impact and effort');
   const label = scene.find(({ originalText }) => originalText === 'Caching')!;
@@ -285,7 +402,8 @@ test('unlabelled branches and empty fragments survive edits and malformed delimi
   const after = before.map((element) => ({ ...element, isDeleted: element.id === message.id }));
   assert.equal(mapping.update(before, after), source.replace('A->>B: Go\n', ''));
   for (const body of ['else Tomorrow', 'loop Retry', 'end', 'loop Again\nelse Wrong\nend',
-    'alt Outer\nloop Inner\nelse Wrong\nend\nend', 'alt A\nend\nelse B', 'opt Unsupported\nend']) {
+    'alt Outer\nloop Inner\nelse Wrong\nend\nend', 'alt A\nend\nelse B', 'opt A\nand B\nend',
+    'par A\nelse B\nend', 'critical A\nand B\nend', 'loop A\noption B\nend']) {
     assert.equal(readMappedDiagram(`sequenceDiagram\n${body}\n`), undefined, body);
   }
 });
@@ -458,7 +576,7 @@ test('invalid owned note metadata is rejected and unrelated comments are preserv
 });
 
 test('unknown class syntax is read-only and its source is preserved', () => {
-  const source = 'classDiagram\nnamespace Sales {\n    class Order\n}\n';
+  const source = 'classDiagram\nclick Order href "https://example.com"\nclass Order\n';
   const document = openDocument('sales.mermaid', source);
   assert.equal(document.diagrams[0].editable, false);
   assert.equal(document.save(new Map([[1, 'classDiagram\nclass Other\n']])), source);

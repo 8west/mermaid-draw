@@ -41,3 +41,5 @@ block
 ```
 
 Swap API and Worker inside the backend. Double-click a block or the requests label to edit it. Drop the backend outline onto Database to reorder the outer grid and verify its children, span, comment, and links stay with it. Download and reopen to compare source and canvas.
+
+Draw a rectangle inside the backend to append a block there. Draw an arrow from API to the new block. Download and reopen to verify that the new statements are inside the backend and the original spans and links are intact.

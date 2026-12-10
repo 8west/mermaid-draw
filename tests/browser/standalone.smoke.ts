@@ -9,6 +9,46 @@ const dist = new URL('../../packages/mermaid_draw_web/dist/', import.meta.url);
 const entry = new URL('index.html', dist);
 const markdown = examplePath('flowchart');
 
+test('parallel flowchart arrows save independent labels and IDs through reopen', { timeout: 35_000 }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+    await page.goto(entry.href);
+    const title = 'Parallel links in subgraphs';
+    const file = (text: string) => exampleNamed(openDocument(markdown, text), title).source;
+    const original = await readFile(markdown, 'utf8');
+    const open = page.getByLabel('Open Markdown or Mermaid file');
+    const tab = page.getByRole('tab', { name: title, exact: true });
+    const canvas = page.getByRole('tabpanel').locator('.excalidraw');
+    const edit = canvas.locator('textarea:visible');
+    const download = page.getByRole('button', { name: 'Download', exact: true }).and(page.locator(':enabled'));
+    await open.setInputFiles(markdown);
+    await tab.click();
+    await download.waitFor();
+    const save = async () => {
+      const [asset] = await Promise.all([page.waitForEvent('download'), download.click()]);
+      return readFile(await asset.path(), 'utf8');
+    };
+    assert.equal(await save(), original, 'opening parallel edges leaves the authored source intact');
+    await page.mouse.dblclick(671, 576);
+    assert.equal(await edit.inputValue({ timeout: 4000 }), 'fast path');
+    await edit.fill('fast lane');
+    await page.keyboard.press('Escape');
+    await edit.waitFor({ state: 'hidden' });
+    const edited = await save();
+    assert.match(file(edited), /API fast@-->\|fast lane\| DB\n\s*API mermaidEdge\d+@-->\|fallback\| DB/);
+    assert.equal(edited.replace(/\r\n/g, '\n'), original.replace(/\r\n/g, '\n').replace(file(original), file(edited)));
+    await open.setInputFiles({ name: 'parallel-edited.md', mimeType: 'text/markdown', buffer: Buffer.from(edited) });
+    await page.getByRole('heading', { name: 'parallel-edited.md', exact: true }).waitFor();
+    await tab.click();
+    await download.waitFor();
+    await page.mouse.dblclick(776, 625);
+    assert.equal(await edit.inputValue({ timeout: 4000 }), 'fallback');
+  } finally {
+    await browser.close();
+  }
+});
+
 test('the standalone build edits and downloads local files offline', { timeout: 45_000 }, async () => {
   assert.deepEqual(await readdir(dist), ['index.html']);
   const browser = await chromium.launch();

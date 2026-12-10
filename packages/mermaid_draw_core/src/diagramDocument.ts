@@ -2,24 +2,44 @@ import { parse, postprocess, preprocess } from 'micromark';
 import { diagramHeader, readMappedDiagram } from '@mermaid-draw/core/mapped-diagram';
 import { resetCanvasFormatting } from '@mermaid-draw/core/flowchart';
 
-type Diagram = { id: number; title: string; source: string; editable: boolean; resettable: boolean };
+type Diagram = { id: number; title: string; source: string; typeLabel: string; editable: boolean; resettable: boolean };
 type Block = Diagram & { start: number; end: number; prefix: string; eol: string; leadingBreak: boolean; trailingBreak: boolean };
 
-function isFlowchart(source: string): boolean {
-  const lines = source.split('\n');
-  const header = diagramHeader(lines);
-  return header < 0 || /^\s*(?:flowchart|graph)(?:\s|$)/i.test(lines[header]);
+const typeLabels = new Map(Object.entries({
+  graph: 'Flowchart', flowchart: 'Flowchart', sequencediagram: 'Sequence', classdiagram: 'Class',
+  'classdiagram-v2': 'Class', statediagram: 'State', 'statediagram-v2': 'State', erdiagram: 'Entity relationship',
+  requirementdiagram: 'Requirement', quadrantchart: 'Quadrant chart', block: 'Block diagram', 'block-beta': 'Block diagram',
+  c4context: 'C4 Context', c4container: 'C4 Container', c4component: 'C4 Component', c4dynamic: 'C4 Dynamic',
+  c4deployment: 'C4 Deployment', architecture: 'Architecture', 'architecture-beta': 'Architecture',
+  gantt: 'Gantt', journey: 'User journey', timeline: 'Timeline', pie: 'Pie chart', gitgraph: 'Git graph',
+  mindmap: 'Mind map', kanban: 'Kanban', 'kanban-beta': 'Kanban', packet: 'Packet', 'packet-beta': 'Packet',
+  xychart: 'XY chart', 'xychart-beta': 'XY chart', sankey: 'Sankey', 'sankey-beta': 'Sankey',
+  radar: 'Radar chart', 'radar-beta': 'Radar chart', treemap: 'Treemap', 'treemap-beta': 'Treemap',
+  zenuml: 'ZenUML', venn: 'Venn', 'venn-beta': 'Venn', ishikawa: 'Ishikawa',
+  usecase: 'Use case', 'usecase-beta': 'Use case', swimlanes: 'Swimlanes', 'swimlanes-beta': 'Swimlanes',
+  'event-modeling': 'Event modeling', eventmodeling: 'Event modeling', agentflow: 'Agentflow',
+  treeview: 'Tree view', 'treeview-beta': 'Tree view', wardley: 'Wardley map', 'wardley-beta': 'Wardley map',
+  cynefin: 'Cynefin', 'cynefin-beta': 'Cynefin',
+}));
+
+function isFlowchart(header?: string): boolean {
+  return header === undefined || /^\s*(?:flowchart|graph)(?:\s|$)/i.test(header);
 }
 
 function capabilities(source: string) {
-  const flowchart = isFlowchart(source);
+  const lines = source.split('\n');
+  const statement = lines[diagramHeader(lines)];
+  const header = statement?.trim().match(/^[\w-]+/)?.[0].toLowerCase();
+  const typeLabel = typeLabels.get(header ?? '') ?? (statement === undefined ? 'Flowchart' : 'Unknown type');
+  const flowchart = isFlowchart(statement);
   const mapped = flowchart ? undefined : readMappedDiagram(source);
-  return { editable: flowchart || Boolean(mapped), resettable: flowchart || Boolean(mapped?.resetFormatting) };
+  return { typeLabel, editable: flowchart || Boolean(mapped), resettable: flowchart || Boolean(mapped?.resetFormatting) };
 }
 
 /** Reset canvas formatting for supported types without reverting semantic edits. */
 export function resetDiagramFormatting(source: string, originalSource: string): string {
-  if (isFlowchart(source)) return resetCanvasFormatting(source, originalSource);
+  const lines = source.split('\n');
+  if (isFlowchart(lines[diagramHeader(lines)])) return resetCanvasFormatting(source, originalSource);
   return readMappedDiagram(source)?.resetFormatting?.() ?? source;
 }
 

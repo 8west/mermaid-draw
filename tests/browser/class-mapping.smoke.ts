@@ -6,6 +6,55 @@ import { openDocument } from '../../packages/mermaid_draw_core/src/diagramDocume
 import { readMappedDiagram } from '../../packages/mermaid_draw_core/src/mappedDiagram.ts';
 import { exampleNamed, examplePath } from '../diagrams/examples.ts';
 
+test('namespace titles and class positions persist after moving a nested namespace', { timeout: 35_000 }, async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+    await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    const path = examplePath('class');
+    const title = 'Nested namespaces';
+    const example = (value: string) => exampleNamed(openDocument(path, value), title).source;
+    const original = readFileSync(path, 'utf8');
+    const source = example(original);
+    const open = page.getByLabel('Open Markdown or Mermaid file');
+    const tab = page.getByRole('tab', { name: title, exact: true });
+    const download = page.getByRole('button', { name: 'Download', exact: true }).and(page.locator(':enabled'));
+    await open.setInputFiles(path);
+    await tab.click();
+    await download.waitFor();
+    const canvas = page.getByRole('tabpanel').locator('.excalidraw');
+    const view = await canvas.boundingBox();
+    const { elements } = readMappedDiagram(source)!;
+    const outer = elements.find((element) => element.type === 'rectangle' && element.id === 'namespace:Platform')!;
+    const inner = elements.find((element) => element.type === 'rectangle' && element.id === 'namespace:Platform.Services')!;
+    assert.ok(view && outer.width && outer.height && inner.height);
+    const x = view.x + (view.width - outer.width) / 2 - outer.x;
+    const y = view.y + (view.height - outer.height) / 2 - outer.y;
+    const editor = canvas.locator('textarea:visible');
+    await page.mouse.dblclick(x + inner.x + 25, y + inner.y + 16);
+    assert.equal(await editor.inputValue({ timeout: 4000 }), 'Service layer');
+    await editor.fill('Services team');
+    await page.keyboard.press('Escape');
+    await editor.waitFor({ state: 'hidden' });
+    await page.mouse.move(x + inner.x, y + inner.y + inner.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x + inner.x + 45, y + inner.y + inner.height / 2 + 25, { steps: 10 });
+    await page.mouse.up();
+    const [downloaded] = await Promise.all([page.waitForEvent('download'), download.click()]);
+    const saved = readFileSync(await downloaded.path(), 'utf8');
+    assert.match(example(saved), /namespace Services\["Services team"\]/);
+    assert.match(example(saved), /Worker --> Repository\n%% class-layout Worker 45 25/);
+    await open.setInputFiles({ name: 'namespaces.md', mimeType: 'text/markdown', buffer: Buffer.from(saved) });
+    await page.getByRole('heading', { name: 'namespaces.md', exact: true }).waitFor();
+    await tab.click();
+    await download.waitFor();
+    const [reopened] = await Promise.all([page.waitForEvent('download'), download.click()]);
+    assert.equal(readFileSync(await reopened.path(), 'utf8'), saved);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('class connectors follow a drag, colors persist, and Reset styles clears formatting', { timeout: 20_000 }, async () => {
   const browser = await chromium.launch();
   try {

@@ -53,6 +53,71 @@ async function drag(page: Page, from: Point, to: Point) {
   await page.mouse.up();
 }
 
+for (const [type, title, typeLabel, idPrefix, newId, target] of [
+  ['class', 'Create and connect classes', 'Class', 'class:', 'Class1', 'Product'],
+  ['block', 'Service grid', 'Block diagram', 'block:', 'Block1', 'store'],
+] as const) {
+  test(`draw a ${type} box and connector and reopen the saved Markdown`, { timeout: 45_000 }, async () => {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      page.setDefaultTimeout(7500);
+      const app = await openExample(page, type, title);
+      const tab = page.getByRole('tab', { name: title, exact: true });
+      const subtitle = tab.locator('.tab-type');
+      assert.equal(await subtitle.textContent(), typeLabel);
+      assert.equal(await tab.getAttribute('aria-describedby'), await subtitle.getAttribute('id'));
+      const textStyle = (selector: string) => tab.locator(selector).evaluate((element) => ({
+        y: element.getBoundingClientRect().top, size: parseFloat(getComputedStyle(element).fontSize),
+      }));
+      const [primary, secondary] = await Promise.all([textStyle('.tab-title'), textStyle('.tab-type')]);
+      assert.ok(secondary.y > primary.y && secondary.size < primary.size);
+      const tool = (name: string) => app.canvas.getByRole('radio', { name, exact: true }).locator('..').click();
+
+      await tool('Rectangle');
+      await drag(page, [1000, 650], [1130, 705]);
+      const withBox = await app.save();
+      const boxSource = app.source(withBox);
+      assert.match(boxSource, new RegExp(`^\\s*(?:class )?${newId}$`, 'm'));
+      await app.reopen(withBox);
+      const bounds = await app.canvas.boundingBox();
+      assert.ok(bounds);
+      const boxes = readMappedDiagram(boxSource)!.elements.filter(({ type }) => type === 'rectangle');
+      const originX = bounds.x + (bounds.width - Math.min(...boxes.map(({ x }) => x)) -
+        Math.max(...boxes.map(({ x, width }) => x + width!))) / 2;
+      const originY = bounds.y + (bounds.height - Math.min(...boxes.map(({ y }) => y)) -
+        Math.max(...boxes.map(({ y, height }) => y + height!))) / 2;
+      const point = (name: string, vertical: number): Point => {
+        const box = boxes.find(({ id }) => id === idPrefix + name)!;
+        return [originX + box.x + box.width! / 2, originY + box.y + box.height! * vertical];
+      };
+      const from = point(newId, 0.12);
+      const to = point(target, 0.88);
+      await tool('Arrow');
+      await drag(page, from, to);
+      const withConnection = await app.save();
+      const connected = app.source(withConnection);
+      assert.match(connected, new RegExp(`${newId} --> ${target}`));
+      assert.equal(withConnection, app.original.replace(app.source(app.original), connected));
+      await app.reopen(withConnection);
+
+      if (type === 'class') {
+        // Deleting just the new arrow keeps both boxes and the original composition.
+        await page.mouse.click((from[0] + to[0]) / 2, (from[1] + to[1]) / 2);
+        await page.keyboard.press('Delete');
+        assert.equal(await app.save(), withBox);
+        await page.mouse.click(...point(newId, 0.55));
+        await page.keyboard.press('Delete');
+        assert.equal(await app.save(), app.original);
+      } else {
+        await app.editLabel(point(newId, 0.5), newId);
+      }
+    } finally {
+      await browser.close();
+    }
+  });
+}
+
 test('quadrant points move and rename on the canvas and survive download and reopen', { timeout: 35_000 }, async () => {
   const browser = await chromium.launch();
   try {

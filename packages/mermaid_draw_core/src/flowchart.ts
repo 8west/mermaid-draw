@@ -11,21 +11,27 @@ type ArrowLayout = {
   appearance?: Appearance; startArrowhead?: Head; endArrowhead?: Head;
 };
 type NodeStyle = Partial<Pick<ExcalidrawElement, 'strokeColor' | 'backgroundColor' | 'strokeWidth'>>;
+type Relationship = { start: string; end: string; label: string; id?: string; key: string; line: number;
+  routeLine?: number; route?: ArrowLayout; scope?: string };
 type Diagram = {
   nodeIds: Set<string>;
   subgraphIds: Set<string>;
   positions: Map<string, Position>;
   arrows: Map<string, ArrowLayout>;
+  relationships: Relationship[];
+  subgraphs: Map<string, { start: number; end: number; direction?: number; parent?: string }>;
+  membership: Map<string, string | undefined>;
   styles: Map<string, NodeStyle>;
   source: string;
   repairs: string[];
 };
 
 const endpoint = String.raw`([A-Za-z][\w-]*)(?:\[([^\[\]]+)\])?`;
-const edge = new RegExp(String.raw`^(\s*)${endpoint}\s*(<-->|-->|---)(?:\s*\|([^|\r\n]+)\|)?\s*${endpoint}\s*$`, 'd');
+const edge = new RegExp(String.raw`^(\s*)${endpoint}\s*(?:[A-Za-z][\w-]*@\s*)?(<-->|-->|---)(?:\s*\|([^|\r\n]+)\|)?\s*${endpoint}\s*$`, 'd');
 const declaration = new RegExp(String.raw`^\s*${endpoint}\s*$`);
 const layout = /^\s*%% layout ([A-Za-z][\w-]*)\s+(.+)$/;
 const arrowLayout = /^\s*%% arrow ([A-Za-z][\w-]*) ([A-Za-z][\w-]*) (.+)$/;
+const idArrowLayout = /^\s*%% arrow ([A-Za-z][\w-]*) (\{.+\})\s*$/;
 const styleLine = /^\s*style ([A-Za-z][\w-]*) (.+?)\s*$/;
 const editorFormattingComment = /^\s*%%\s*(?:layout|arrow|excalidraw)(?:\s|$)/;
 const subgraphHeader = /^\s*subgraph\s+(?:([A-Za-z][\w-]*)(?:\s*\[[^\]\r\n]+\])?|[^\[\]\r\n]+)\s*$/;
@@ -156,10 +162,38 @@ function isArrowLayout(value: unknown): value is ArrowLayout {
     );
 }
 
+function nativeEdgeId(line: string, match: RegExpMatchArray) {
+  return line.slice(match.indices![2][1], match.indices![4][0]).match(/([A-Za-z][\w-]*)@\s*$/)?.[1];
+}
+
+/** Give implicit parallel edges native identities when a canvas edit first writes the source. */
+export function stabilizeFlowchartEdges(diagram: Diagram) {
+  const counts = new Map<string, number>();
+  const named = new Set([...diagram.nodeIds, ...diagram.relationships.flatMap(({ id }) => id ? [id] : [])]);
+  for (const { start, end } of diagram.relationships) {
+    const pair = `${start} ${end}`;
+    counts.set(pair, (counts.get(pair) ?? 0) + 1);
+  }
+  const source = diagram.source.split('\n');
+  let number = 1;
+  for (const { start, end, id, line } of diagram.relationships) {
+    if (id || counts.get(`${start} ${end}`) === 1) continue;
+    while (named.has(`mermaidEdge${number}`)) number++;
+    const name = `mermaidEdge${number++}`;
+    const operator = source[line].match(edge)!.indices![4][0];
+    source[line] = `${source[line].slice(0, operator)}${name}@${source[line].slice(operator)}`;
+  }
+  return source.join('\n');
+}
+
 /** Validate editable flowchart syntax while preserving supported Mermaid structure. */
 export function readFlowchart(source: string): Diagram {
+  return parseFlowchart(source, true);
+}
+
+function parseFlowchart(source: string, validateRoutes: boolean): Diagram {
   const lines = source.split('\n');
-  if (!/^flowchart\s+(LR|RL|TB|TD|BT)\s*$/.test(lines[0].trim())) {
+  if (!/^(?:flowchart|graph)\s+(LR|RL|TB|TD|BT)\s*$/.test(lines[0].trim())) {
     throw new Error('Start with flowchart LR, RL, TB, TD, or BT.');
   }
   const nodeIds = new Set<string>();
@@ -167,36 +201,87 @@ export function readFlowchart(source: string): Diagram {
   const positions = new Map<string, Position>();
   const arrows = new Map<string, ArrowLayout>();
   const styles = new Map<string, NodeStyle>();
-  const edges = new Set<string>();
+  const relationships: Relationship[] = [];
+  const namedEdges = new Map<string, Relationship>();
+  const pairs = new Map<string, Relationship[]>();
+  const byLine = new Map<number, Relationship>();
+  const subgraphs: Diagram['subgraphs'] = new Map();
+  const membership: Diagram['membership'] = new Map();
+  const scopes: string[] = [];
   const repairs: string[] = [];
-  let anonymousSubgraphIndex = 0;
+  // Mermaid numbers all groups in closing order, including ones with explicit IDs.
+  const groupIds = new Map<number, string>();
+  const openings: number[] = [];
+  for (const [index, line] of lines.entries()) {
+    if (subgraphHeader.test(line)) openings.push(index);
+    else if (subgraphEnd.test(line)) {
+      const start = openings.pop();
+      if (start === undefined) throw new Error(`Unexpected subgraph end at line ${index + 1}.`);
+      const explicit = lines[start].match(subgraphHeader)![1];
+      groupIds.set(start, explicit ?? `subGraph${groupIds.size}`);
+    }
+  }
+  if (openings.length) throw new Error(`Unclosed flowchart subgraph at line ${openings.at(-1)! + 1}.`);
+  const register = (id: string) => {
+    nodeIds.add(id);
+    if (!membership.has(id)) membership.set(id, scopes.at(-1));
+  };
   for (const [index, line] of lines.entries()) {
     if (index === 0) continue;
     const connection = line.match(edge);
     if (connection) {
       const start = connection[2];
       const end = connection[6];
-      const key = `${start} ${end}`;
-      if (start === end || edges.has(key)) throw new Error(`Unsupported edge at line ${index + 1}.`);
-      edges.add(key);
-      nodeIds.add(start);
-      nodeIds.add(end);
+      const id = nativeEdgeId(line, connection);
+      if (id && namedEdges.has(id)) throw new Error(`Duplicate edge ID ${id} at line ${index + 1}.`);
+      const relationship = { start, end, label: connection[5] ?? '', id, scope: scopes.at(-1),
+        key: id ? `flow-edge:${id}` : `flow-edge:line:${index}`, line: index };
+      relationships.push(relationship);
+      byLine.set(index, relationship);
+      if (id) namedEdges.set(id, relationship);
+      const pair = `${start} ${end}`;
+      const existing = pairs.get(pair);
+      if (existing) existing.push(relationship);
+      else pairs.set(pair, [relationship]);
+      register(start);
+      register(end);
     } else {
-      const subgraph = line.match(subgraphHeader);
-      if (subgraph) {
-        const id = subgraph[1] ?? `subGraph${anonymousSubgraphIndex++}`;
+      const id = groupIds.get(index);
+      if (id) {
+        if (subgraphIds.has(id)) throw new Error(`Duplicate subgraph ID ${id} at line ${index + 1}.`);
+        subgraphs.set(id, { start: index, end: -1, parent: scopes.at(-1) });
+        register(id);
+        scopes.push(id);
         subgraphIds.add(id);
-        nodeIds.add(id);
+      } else if (subgraphEnd.test(line)) {
+        const scope = scopes.pop();
+        if (!scope) throw new Error(`Unexpected subgraph end at line ${index + 1}.`);
+        subgraphs.get(scope)!.end = index;
+        continue;
+      } else if (subgraphDirection.test(line)) {
+        const scope = scopes.at(-1);
+        if (!scope) throw new Error(`Subgraph direction outside a subgraph at line ${index + 1}.`);
+        const group = subgraphs.get(scope)!;
+        if (group.direction !== undefined) throw new Error(`Duplicate subgraph direction at line ${index + 1}.`);
+        group.direction = index;
+        continue;
       }
       const node = line.match(declaration);
-      if (node?.[2]) nodeIds.add(node[1]);
+      if (node && (node[2] || !reservedNodeIds.has(node[1].toLowerCase()))) register(node[1]);
     }
+  }
+  if (scopes.length) throw new Error(`Unclosed flowchart subgraph ${scopes.at(-1)}.`);
+  const legacyKeys = new Map<string, number>();
+  for (const { start, end } of relationships) {
+    const key = `${start}_${end}`;
+    legacyKeys.set(key, (legacyKeys.get(key) ?? 0) + 1);
   }
   for (const [index, line] of lines.entries()) {
     if (index === 0) continue;
     const lineNumber = index + 1;
     const position = line.match(layout);
     const route = line.match(arrowLayout);
+    const idRoute = line.match(idArrowLayout);
     const style = line.match(styleLine);
     const connection = line.match(edge);
     const node = line.match(declaration);
@@ -213,19 +298,26 @@ export function readFlowchart(source: string): Diagram {
       }
     } else if (line.trimStart().startsWith('%% layout')) {
       throw new Error(`Invalid layout at line ${lineNumber}. Expected: %% layout ID {"x":0,"y":0}.`);
-    } else if (route) {
-      const [, oldStart, oldEnd, json] = route;
-      const owner = lines[index - 1].match(edge);
-      const valid = edges.has(`${oldStart} ${oldEnd}`);
-      if (!valid && !owner) throw new Error(`Arrow layout at line ${lineNumber} references missing relationship ${oldStart} -> ${oldEnd}.`);
-      const start = (!valid && owner ? owner[2] : oldStart);
-      const end = (!valid && owner ? owner[6] : oldEnd);
-      let value: unknown;
-      try { value = JSON.parse(json); } catch { throw new Error(`Invalid arrow JSON at line ${lineNumber}.`); }
-      if (!isArrowLayout(value)) throw new Error(`Invalid or unsupported arrow layout at line ${lineNumber}.`);
-      if (arrows.has(`${start}_${end}`)) throw new Error(`Duplicate arrow layout for ${start} -> ${end} at line ${lineNumber}.`);
-      arrows.set(`${start}_${end}`, value);
-      if (!valid) {
+    } else if (idRoute || route) {
+      const oldStart = route?.[1];
+      const oldEnd = route?.[2];
+      const json = idRoute?.[2] ?? route![3];
+      const adjacent = byLine.get(index - 1);
+      const matches = pairs.get(`${oldStart} ${oldEnd}`) ?? [];
+      const owner = idRoute ? namedEdges.get(idRoute[1]) : adjacent && (matches.includes(adjacent) || !matches.length)
+        ? adjacent : matches.length === 1 ? matches[0] : undefined;
+      if (!owner) throw new Error(`Arrow layout at line ${lineNumber} has a missing or ambiguous relationship.`);
+      const { start, end } = owner;
+      if (owner.routeLine !== undefined) throw new Error(`Duplicate arrow layout for ${start} -> ${end} at line ${lineNumber}.`);
+      owner.routeLine = index;
+      if (validateRoutes) {
+        let value: unknown;
+        try { value = JSON.parse(json); } catch { throw new Error(`Invalid arrow JSON at line ${lineNumber}.`); }
+        if (!isArrowLayout(value)) throw new Error(`Invalid or unsupported arrow layout at line ${lineNumber}.`);
+        owner.route = value;
+        if (legacyKeys.get(`${start}_${end}`) === 1) arrows.set(`${start}_${end}`, value);
+      }
+      if (!idRoute && !matches.length) {
         lines[index] = line.replace(/^(\s*%% arrow )\S+ \S+/, `$1${start} ${end}`);
         repairs.push(`line ${lineNumber}: ${oldStart} -> ${oldEnd} is now ${start} -> ${end}`);
       }
@@ -247,11 +339,11 @@ export function readFlowchart(source: string): Diagram {
       styles.set(id, values);
     } else if (subgraphHeader.test(line) || subgraphDirection.test(line) || subgraphEnd.test(line)) {
       continue;
-    } else if (!connection && !node?.[2] && line.trim() && !line.trimStart().startsWith('%%')) {
+    } else if (!connection && !(node && nodeIds.has(node[1])) && line.trim() && !line.trimStart().startsWith('%%')) {
       throw new Error(`Unsupported syntax at line ${lineNumber}. Use A[Label] or A[Label] --> B[Label].`);
     }
   }
-  return { nodeIds, subgraphIds, positions, arrows, styles, source: lines.join('\n'), repairs };
+  return { nodeIds, subgraphIds, positions, arrows, styles, relationships, subgraphs, membership, source: lines.join('\n'), repairs };
 }
 
 /** Rename source references within the editable flowchart subset, keeping visible labels. */
@@ -276,14 +368,18 @@ export function renameFlowchartNode(source: string, before: string, after: strin
   });
   const renamed = lines.map((line) => {
     const connection = line.match(edge);
-    const endpointIndex = connection?.[2] === before ? 2 : connection?.[6] === before ? 6 : undefined;
-    if (endpointIndex !== undefined && connection?.indices) {
-      const [start, end] = connection.indices[endpointIndex];
-      const label = needsLabel ? `[${before}]` : '';
-      needsLabel = false;
-      // Separate a right endpoint beginning with o or x from Mermaid's edge markers.
-      const gap = endpointIndex === 6 && /^[ox]/.test(after) && line[start - 1] === '-' ? ' ' : '';
-      return line.slice(0, start) + gap + after + label + line.slice(end);
+    if (connection?.indices && (connection[2] === before || connection[6] === before)) {
+      let updated = line;
+      for (const endpointIndex of [6, 2]) {
+        if (connection[endpointIndex] !== before) continue;
+        const [start, end] = connection.indices[endpointIndex];
+        const label = needsLabel ? `[${before}]` : '';
+        needsLabel = false;
+        // Separate a right endpoint beginning with o or x from Mermaid's edge markers.
+        const gap = endpointIndex === 6 && /^[ox]/.test(after) && line[start - 1] === '-' ? ' ' : '';
+        updated = updated.slice(0, start) + gap + after + label + updated.slice(end);
+      }
+      return updated;
     }
     if (line.match(declaration)?.[1] === before) {
       const start = line.length - line.trimStart().length;
@@ -305,39 +401,79 @@ export function renameFlowchartNode(source: string, before: string, after: strin
 
 /** Keep surviving endpoints as standalone nodes when deleting an inline edge. */
 export function removeNodes(source: string, deleted: ReadonlySet<string>): string {
-  return source.split('\n').flatMap((line) => {
+  const diagram = readFlowchart(source);
+  const removed = new Set<number>();
+  const survivingHeaders = new Map<number, string>();
+  const unwrapsGroup = [...deleted].some((id) => diagram.subgraphIds.has(id));
+  const lines = source.split('\n');
+  for (const [id, { start, end, direction }] of diagram.subgraphs) {
+    if (deleted.has(id)) {
+      removed.add(start);
+      removed.add(end);
+      if (direction !== undefined) removed.add(direction);
+    } else if (unwrapsGroup && !lines[start].match(subgraphHeader)?.[1]) {
+      // Removing a group changes Mermaid's implicit closing-order IDs. Keep saved targets stable.
+      survivingHeaders.set(start, lines[start].replace(/^(\s*subgraph\s+)(.+?)\s*$/, (_, prefix, title) => `${prefix}${id} [${title}]`));
+    }
+  }
+  for (const relationship of diagram.relationships) {
+    if ((deleted.has(relationship.start) || deleted.has(relationship.end)) && relationship.routeLine !== undefined) {
+      removed.add(relationship.routeLine);
+    }
+  }
+  return lines.flatMap((line, index) => {
+    if (removed.has(index)) return [];
+    const header = survivingHeaders.get(index);
+    if (header) return [header];
     const connection = line.match(edge);
     if (connection) {
       const [, indent, start, startLabel, , , end, endLabel] = connection;
       if (!deleted.has(start) && !deleted.has(end)) return [line];
       return [[start, startLabel], [end, endLabel]]
-        .filter(([id]) => !deleted.has(id))
+        .filter(([id]) => !deleted.has(id) && !diagram.subgraphIds.has(id))
         .map(([id, label]) => `${indent}${id}[${label ?? id}]`);
     }
-    const route = line.match(arrowLayout);
-    if (route && (deleted.has(route[1]) || deleted.has(route[2]))) return [];
     const id = line.match(layout)?.[1] ?? line.match(styleLine)?.[1] ?? line.match(declaration)?.[1];
     return id && deleted.has(id) ? [] : [line];
   }).join('\n');
 }
 
+function findRelationship(diagram: Diagram, [start, end]: readonly [string, string], id?: string) {
+  const matches = diagram.relationships.filter((edge) => id ? edge.id === id : edge.start === start && edge.end === end);
+  if (matches.length <= 1) return matches[0];
+  const unnamed = matches.filter((edge) => !edge.id);
+  if (unnamed.length === 1) return unnamed[0];
+  throw new Error('Choose a specific Mermaid edge ID for parallel relationships.');
+}
+
 /** Remove one directed relationship and its layout without deleting either endpoint. */
-export function removeRelationship(source: string, [start, end]: readonly [string, string]): string {
+export function removeRelationship(source: string, endpoints: readonly [string, string], id?: string): string {
   const lines = source.split('\n');
-  const retained = new Set(lines.flatMap((line) => {
+  const diagram = readFlowchart(source);
+  const relationship = findRelationship(diagram, endpoints, id);
+  if (!relationship) return source;
+  const { start, end, scope } = relationship;
+  const retained = new Set([...diagram.subgraphIds, ...lines.flatMap((line, index) => {
     const connection = line.match(edge);
-    if (connection) return connection[2] === start && connection[6] === end ? [] : [connection[2], connection[6]];
+    if (connection) return index === relationship.line ? [] : [connection[2], connection[6]];
     const node = line.match(declaration);
-    return node?.[2] ? [node[1]] : [];
-  }));
-  return lines.flatMap((line) => {
-    const note = line.match(arrowLayout);
-    if (note?.[1] === start && note[2] === end) return [];
-    const connection = line.match(edge);
-    if (connection?.[2] !== start || connection[6] !== end) return [line];
+    return node ? [node[1]] : [];
+  })]);
+  return lines.flatMap((line, index) => {
+    if (index === relationship.routeLine) return [];
+    if (index !== relationship.line) return [line];
+    const connection = line.match(edge)!;
     const [, indent, , fromLabel, , , , toLabel] = connection;
-    return ([[start, fromLabel], [end, toLabel]] as const).flatMap(([id, label]) => {
+    return [...new Map([[start, fromLabel], [end, toLabel]])].flatMap(([id, label]) => {
+      if (diagram.subgraphIds.has(id)) return [];
       if (label !== undefined) return [`${indent}${id}[${label}]`];
+      // An earlier unscoped reference to the node does not replace its membership in this group.
+      if (scope && diagram.membership.get(id) === scope && !diagram.relationships.some((peer) =>
+        peer !== relationship && peer.scope === scope && (peer.start === id || peer.end === id))) {
+        const group = diagram.subgraphs.get(scope)!;
+        const declared = lines.slice(group.start + 1, group.end).some((candidate) => candidate.match(declaration)?.[1] === id);
+        if (!declared) return [`${indent}${id}`];
+      }
       return retained.has(id) ? [] : [`${indent}${id}[${id}]`];
     });
   }).join('\n');
@@ -403,18 +539,20 @@ export function getRelationshipSyntax(
   };
 }
 
-export function writeArrow(source: string, start: string, end: string, route: ArrowLayout): string {
-  return writeDirective(source, (line) => {
-    const match = line.match(arrowLayout);
-    return match?.[1] === start && match[2] === end;
-  }, (previous) => {
-    const payload = previous.match(arrowLayout)?.[3];
-    return `    %% arrow ${start} ${end} ${JSON.stringify({
+export function writeArrow(source: string, start: string, end: string, route: ArrowLayout, id?: string): string {
+  const owner = findRelationship(parseFlowchart(source, false), [start, end], id);
+  if (!owner) throw new Error(`Missing relationship ${start} -> ${end}.`);
+  const lines = source.split('\n');
+  const previous = owner.routeLine === undefined ? '' : lines[owner.routeLine];
+  const payload = previous.match(idArrowLayout)?.[2] ?? previous.match(arrowLayout)?.[3];
+  const statement = `    %% arrow ${owner.id ?? `${start} ${end}`} ${JSON.stringify({
       ...(payload ? JSON.parse(payload) : {}), ...route, v: 1, appearance: appearanceOverrides(route.appearance ?? {}),
       startArrowhead: route.startArrowhead === 'arrow' ? undefined : route.startArrowhead,
       endArrowhead: route.endArrowhead === 'arrow' ? undefined : route.endArrowhead,
-    })}`;
-  });
+  })}`;
+  if (owner.routeLine === undefined) lines.splice(lines.at(-1) === '' ? lines.length - 1 : lines.length, 0, statement);
+  else lines[owner.routeLine] = statement;
+  return lines.join('\n');
 }
 
 /** Reversal swaps native Mermaid endpoints while keeping their node declarations attached. */
@@ -424,6 +562,7 @@ export function writeRelationship(
   after: readonly [string, string],
   operator: '-->' | '<-->' | '---',
   label: string,
+  id?: string,
 ): string {
   if (label && (!isSimpleLabel(label) || label.includes('|'))) {
     throw new Error('Arrow labels must be plain text on one line without a pipe.');
@@ -431,21 +570,26 @@ export function writeRelationship(
   const [start, end] = before;
   const reversed = start !== after[0];
   const lines = source.split('\n');
-  if (reversed && lines.some((line) => {
+  const owner = findRelationship(parseFlowchart(source, false), before, id);
+  if (!owner) return source;
+  if (reversed && !owner.id && lines.some((line) => {
     const match = line.match(edge);
     return match?.[2] === end && match[6] === start;
   })) throw new Error('Reversing this arrow would duplicate an existing Mermaid relationship.');
 
-  return lines.flatMap((line) => {
-    const match = line.match(edge);
-    if (match?.[2] === start && match[6] === end) {
+  return lines.flatMap((line, index) => {
+    if (index === owner.line) {
+      const match = line.match(edge)!;
       const [, indent, , fromLabel, , , , toLabel] = match;
       const from = fromLabel === undefined ? start : `${start}[${fromLabel}]`;
       const to = toLabel === undefined ? end : `${end}[${toLabel}]`;
-      return [`${indent}${reversed ? to : from} ${operator}${label ? `|${label}|` : ''} ${reversed ? from : to}`];
+      return [`${indent}${reversed ? to : from} ${owner.id ? `${owner.id}@` : ''}${operator}${label ? `|${label}|` : ''} ${reversed ? from : to}`];
     }
-    const note = reversed && line.match(arrowLayout);
-    if (note && note[1] === start && note[2] === end) return [];
+    if (reversed && !owner.id && index === owner.routeLine) return [];
+    if (reversed && owner.id && index === owner.routeLine) {
+      const payload = line.match(arrowLayout)?.[3];
+      if (payload) return [line.replace(/^(\s*%% arrow )\S+ \S+ .+$/, (_, prefix) => `${prefix}${owner.id} ${payload}`)];
+    }
     return [line];
   }).join('\n');
 }
@@ -502,6 +646,7 @@ export function normalizeArrowPoints(points: readonly Point[]) {
 /** Restore node bounds and arrow paths without changing Mermaid relationships. */
 export function restorePositions(elements: readonly ExcalidrawElement[], diagram: Diagram): ExcalidrawElement[] {
   const deltas = new Map<string, Position>();
+  const routes = new Map(diagram.relationships.map(({ key, route }) => [key, route]));
   const subgraphTitles = new Map([...diagram.subgraphIds].map((id) => [`${id}__title`, id]));
   for (const element of elements) {
     const position = diagram.positions.get(element.id);
@@ -512,7 +657,7 @@ export function restorePositions(elements: readonly ExcalidrawElement[], diagram
   const zero = { x: 0, y: 0 };
   return elements.map((element) => {
     if (element.type === 'arrow') {
-      const saved = diagram.arrows.get(element.id);
+      const saved = routes.get(element.id) ?? diagram.arrows.get(element.id);
       if (saved) {
         return {
           ...element, ...normalizeArrowPoints(saved.points.map(({ x, y }) => [x, y])),
@@ -535,11 +680,11 @@ export function restorePositions(elements: readonly ExcalidrawElement[], diagram
       return { ...element, ...normalizeArrowPoints(points), roughness: ARCHITECT_ROUGHNESS };
     }
     const nodeId = element.type === 'text' ? element.containerId : element.id;
-    const delta = nodeId && deltas.get(nodeId);
     if (!nodeId) return element;
     const position = diagram.positions.get(nodeId);
     const subgraphId = subgraphTitles.get(nodeId);
     const subgraphPosition = subgraphId ? diagram.positions.get(subgraphId) : undefined;
+    const delta = deltas.get(nodeId) ?? (subgraphId ? deltas.get(subgraphId) : undefined);
     if (element.type === 'text') {
       const container = elements.find(({ id }) => id === nodeId);
       return {
@@ -552,8 +697,8 @@ export function restorePositions(elements: readonly ExcalidrawElement[], diagram
       ...element, ...diagram.styles.get(nodeId), ...(position?.appearance ?? subgraphPosition?.appearance),
       width: position?.width ?? element.width,
       height: position?.height ?? element.height,
-      x: position?.x ?? element.x,
-      y: position?.y ?? element.y,
+      x: position?.x ?? element.x + (subgraphId ? delta?.x ?? 0 : 0),
+      y: position?.y ?? element.y + (subgraphId ? delta?.y ?? 0 : 0),
       roundness: position?.roundness === undefined
         ? subgraphPosition?.roundness === undefined ? element.roundness : subgraphPosition.roundness
         : position.roundness,

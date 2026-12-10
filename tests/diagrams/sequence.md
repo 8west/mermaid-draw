@@ -92,3 +92,69 @@ sequenceDiagram
 ```
 
 Edit a condition and drag **Acknowledge** above **Send request**. Try dragging **Retry later** above its `else` divider. It should stay in its branch. Download and reopen to check the edited text, message order, nested frame, and branch dividers. Compare the branch syntax with [Mermaid: Alt](https://mermaid.js.org/syntax/sequenceDiagram.html#alt).
+
+## Optional and parallel work
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Service
+    opt Report progress
+        par Read status
+            C->>S: Request status
+            S-->>C: Return status
+        and Write audit log
+            C->>S: Log status
+        end
+    end
+```
+
+Edit the optional condition and both parallel branch labels. Reorder the first branch's messages. Try dragging **Log status** above the `and` divider and verify the source keeps it in its branch.
+
+## Critical work and participant lifetimes
+
+```mermaid
+sequenceDiagram
+    box Aqua Clients
+        participant U as User
+    end
+    participant S as Service
+    autonumber 4 2
+    critical Handle event
+        U<<->>S: Sync
+    option Recover
+        U--xS: Drop event
+    end
+    create actor W as Worker
+    S->>W: Start worker
+    break Stop processing
+        W--)S: Notify service
+    end
+    destroy W
+    W-->>S: Done
+    autonumber off
+    S-->>U: Report result
+    S()->>()U: Confirm delivery
+    autonumber
+    U->>S: Acknowledge result
+```
+
+Edit the participants' aliases, the box title, and the fragment labels. Worker appears at its creation message and its lifeline stops at **Done**. Numbering starts at 4 and increases by 2. Two messages hide their numbers before numbering resumes at 18.
+
+## Half-arrow messages
+
+```mermaid
+sequenceDiagram
+    participant A as Alice
+    participant B as Bob
+    A -|\ B: Top
+    A --|/ B: Bottom dotted
+    A /|- B: Reverse top
+    A \|-- B: Reverse bottom dotted
+    A -\\ B: Top stick
+    A --// B: Bottom stick dotted
+    A //- B: Reverse top stick
+    A \\-- B: Reverse bottom stick dotted
+```
+
+Edit a message label. Each visible half-arrow should keep its direction and stroke style through download and reopen.

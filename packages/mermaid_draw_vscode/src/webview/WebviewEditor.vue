@@ -144,8 +144,12 @@ vscode.postMessage({ type: 'ready' });
       <div v-if="tabbed && slots.length" role="tablist" aria-label="Diagrams" class="tabs">
         <button v-for="{ key, diagram } in slots" :id="`diagram-tab-${key}`" :key="key" type="button" role="tab"
           :aria-selected="selected === key" :tabindex="selected === key ? 0 : -1" :aria-controls="`diagram-panel-${key}`"
+          :aria-labelledby="`diagram-tab-title-${key}`" :aria-describedby="`diagram-tab-type-${key}`"
           @click="selected = key" @keydown="moveTab($event, key)"
-        >{{ diagram.title }}</button>
+        >
+          <span :id="`diagram-tab-title-${key}`" class="tab-title">{{ diagram.title }}</span>
+          <span :id="`diagram-tab-type-${key}`" class="tab-type">{{ diagram.typeLabel }}</span>
+        </button>
       </div>
       <div class="workspace-controls">
         <button v-if="activeSlot?.diagram.resettable" type="button" :disabled="!canResetStyles" @click="resetStyles">
@@ -211,15 +215,18 @@ body { color: var(--vscode-foreground); background: var(--vscode-editor-backgrou
 .workspace-controls button:disabled { opacity: 0.55; cursor: not-allowed; }
 .workspace-controls button:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 .tabs button {
-  flex: none; border: 1px solid var(--border); border-block-end: 0; border-radius: 0.4rem 0.4rem 0 0; padding: 0.35rem 0.75rem;
+  position: relative; display: grid; align-content: center; gap: 0.1rem; flex: none;
+  border: 1px solid var(--border); border-block-end: 0; border-radius: 0.4rem 0.4rem 0 0; padding: 0.26rem 0.75rem;
   color: var(--vscode-tab-inactiveForeground, var(--muted)); background: var(--vscode-tab-inactiveBackground, transparent);
-  font: inherit; cursor: pointer;
+  font: inherit; line-height: 1.15; text-align: start; cursor: pointer;
 }
+.tab-type { font-size: 0.74em; font-weight: 500; }
 .tabs button:hover { background: var(--vscode-tab-hoverBackground, var(--vscode-toolbar-hoverBackground)); }
 .tabs button[aria-selected="true"] {
   color: var(--vscode-tab-activeForeground, var(--vscode-foreground));
-  background: var(--vscode-tab-activeBackground, var(--vscode-editor-background)); box-shadow: inset 0 2px var(--accent);
+  background: var(--vscode-tab-activeBackground, var(--vscode-editor-background));
 }
+.tabs button[aria-selected="true"]::after { content: ''; position: absolute; inset: 0 0 auto; border-block-start: 2px solid var(--accent); border-radius: inherit; }
 .tabs button:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
 .diagnostics {
   max-block-size: 25dvh; overflow: auto; padding: 0.45rem 0.7rem; border: 1px solid var(--border); border-radius: 0.4rem;
