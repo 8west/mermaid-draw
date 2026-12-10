@@ -536,8 +536,10 @@ export function readC4Diagram(source: string, lines: string[], headerLine: numbe
   const nodeStyles = new Map<string, NodeStyle>();
   const fieldStyles = new Map<string, FieldStyle>();
   const styleLines = new Map<string, number>();
-  const nodeIds = new Set([...parsed.nodes.keys()].map(nodeId));
-  const fieldIds = new Set([...nodeIds].flatMap((id) => textFields.map((field) => `${id}:${field}`)));
+  const nodeOwners = new Map([...parsed.nodes.values()].map((node) => [nodeId(node.alias), node]));
+  const fieldOwners = new Map<string, C4Node>([...nodeOwners].flatMap(([id, node]) =>
+    textFields.map((field) => [`${id}:${field}`, node] as const),
+  ));
   for (let line = headerLine + 1; line < lines.length; line++) {
     const style = lines[line].trim().match(/^%% c4-style (\S+) (.+)$/);
     if (style) {
@@ -546,17 +548,17 @@ export function readC4Diagram(source: string, lines: string[], headerLine: numbe
       try { value = JSON.parse(payload); } catch { /* Ignore malformed optional formatting. */ }
       if (value && typeof value === "object" && !Array.isArray(value)) {
         const properties = value as Record<string, unknown>;
-        if (nodeIds.has(id) && isNodeStyle(properties)) {
+        if (nodeOwners.has(id) && isNodeStyle(properties)) {
           nodeStyles.set(id, properties);
           styleLines.set(id, line);
-        } else if (fieldIds.has(id) && isFieldStyle(properties)) {
+        } else if (fieldOwners.has(id) && isFieldStyle(properties)) {
           fieldStyles.set(id, properties);
           styleLines.set(id, line);
         }
       }
     }
     const alignment = lines[line].trim().match(/^%% c4-text-align (c4:\S+):(label|technology|description) (left|center|right)$/);
-    if (alignment && nodeIds.has(alignment[1]) && isTextAlign(alignment[3])) {
+    if (alignment && nodeOwners.has(alignment[1]) && isTextAlign(alignment[3])) {
       const id = `${alignment[1]}:${alignment[2]}`;
       textAlignments.set(id, alignment[3]);
       alignmentLines.set(id, line);
@@ -793,8 +795,7 @@ export function readC4Diagram(source: string, lines: string[], headerLine: numbe
       }
       const resolve = (id?: string) =>
         id
-          ? ([...parsed.nodes.values()].find((node) => nodeId(node.alias) === id)?.alias ??
-            created.get(id))
+          ? ((nodeOwners.get(id) ?? fieldOwners.get(id))?.alias ?? created.get(id))
           : undefined;
       for (const element of live.values()) {
         if (base.has(element.id) || element.type !== "arrow") continue;

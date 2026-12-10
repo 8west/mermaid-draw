@@ -410,6 +410,128 @@ test('ER relationship creation, cardinality edits, and deletion round-trip throu
   }
 });
 
+async function exerciseGraphCreation(
+  type: string, feature: string,
+  exercise: (view: {
+    page: import('playwright').Page;
+    canvas: import('playwright').Locator;
+    original: string;
+    sample: (document: string) => string;
+    save: () => Promise<string>;
+    reopen: (document: string) => Promise<void>;
+  }) => Promise<void>,
+) {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(7500);
+    await page.goto(process.env.MERMAID_DRAW_TEST_URL ?? new URL('../../packages/mermaid_draw_web/dist/index.html', import.meta.url).href);
+    const file = examplePath(type);
+    const original = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    const sample = (document: string) => exampleNamed(openDocument(file, document), feature).source;
+    const open = page.getByLabel('Open Markdown or Mermaid file');
+    const tab = page.getByRole('tab', { name: feature, exact: true });
+    const canvas = page.getByRole('tabpanel').locator('.excalidraw');
+    const download = page.getByRole('button', { name: 'Download', exact: true }).and(page.locator(':enabled'));
+    const show = async () => {
+      await tab.click();
+      await canvas.waitFor();
+      await download.waitFor();
+    };
+    const save = async () => {
+      const [asset] = await Promise.all([page.waitForEvent('download'), download.click()]);
+      return readFileSync(await asset.path(), 'utf8').replace(/\r\n/g, '\n');
+    };
+    const reopen = async (document: string) => {
+      await open.setInputFiles({ name: 'reopened.md', mimeType: 'text/markdown', buffer: Buffer.from(document) });
+      await page.getByRole('heading', { name: 'reopened.md', exact: true }).waitFor();
+      await show();
+    };
+    await open.setInputFiles(file);
+    await show();
+    await exercise({ page, canvas, original, sample, save, reopen });
+  } finally {
+    await browser.close();
+  }
+}
+
+async function positionedBoxes(canvas: import('playwright').Locator, source: string) {
+  const bounds = await canvas.boundingBox();
+  assert.ok(bounds);
+  const boxes = readMappedDiagram(source)!.elements.filter(({ type }) => type === 'rectangle' || type === 'ellipse');
+  const left = Math.min(...boxes.map(({ x }) => x));
+  const top = Math.min(...boxes.map(({ y }) => y));
+  const right = Math.max(...boxes.map(({ x, width }) => x + width!));
+  const bottom = Math.max(...boxes.map(({ y, height }) => y + height!));
+  return new Map(boxes.map((box) => [box.id, {
+    ...box, x: bounds.x + (bounds.width - left - right) / 2 + box.x,
+    y: bounds.y + (bounds.height - top - bottom) / 2 + box.y,
+  }]));
+}
+
+async function drawOnGraph(page: import('playwright').Page, start: number[], end: number[]) {
+  await page.mouse.move(start[0], start[1]);
+  await page.mouse.down();
+  await page.mouse.move(end[0], end[1], { steps: 12 });
+  await page.mouse.up();
+}
+
+test('C4 boundary and relationship creation round-trip through the canvas', { timeout: 30_000 }, async () => {
+  await exerciseGraphCreation('c4', 'Boundary and relationship creation', async ({ page, canvas, original, sample, save, reopen }) => {
+    const initial = sample(original);
+    const boxes = await positionedBoxes(canvas, initial);
+    const checkout = boxes.get('c4:checkout')!;
+    const payments = boxes.get('c4:payments')!;
+    await canvas.getByRole('radio', { name: 'Arrow', exact: true }).locator('..').click();
+    await drawOnGraph(page, [checkout.x + checkout.width! - 8, checkout.y + checkout.height! / 2],
+      [payments.x + 26, payments.y + 26]);
+    assert.match(sample(await save()), /^Rel\(checkout, payments, "Uses"\)$/m);
+
+    await canvas.getByRole('radio', { name: 'Rectangle', exact: true }).locator('..').click();
+    await canvas.getByRole('group', { name: 'Stroke style', exact: true }).locator('[title="Dashed"]').click();
+    await drawOnGraph(page, [1000, 675], [1250, 790]);
+    const exported = await save();
+    const created = sample(exported);
+    assert.match(created, /^    Boundary\(Boundary1, "Boundary1"\) \{\n    }$/m);
+    assert.match(created, /^%% c4-layout Boundary1 /m);
+    assert.equal(exported, original.replace(initial, created));
+    await reopen(exported);
+    const boundary = (await positionedBoxes(canvas, created)).get('c4:Boundary1')!;
+    await page.mouse.click(boundary.x + boundary.width! / 2, boundary.y + boundary.height!);
+    await page.keyboard.press('Delete');
+    const remaining = sample(await save());
+    assert.doesNotMatch(remaining, /Boundary1/);
+    assert.match(remaining, /^Rel\(checkout, payments, "Uses"\)$/m);
+  });
+});
+
+test('requirement creation, styling, and deletion round-trip through the canvas', { timeout: 30_000 }, async () => {
+  await exerciseGraphCreation('requirement', 'Fields and reverse links', async ({ page, canvas, original, sample, save, reopen }) => {
+    const initial = sample(original);
+    await canvas.getByRole('radio', { name: 'Rectangle', exact: true }).locator('..').click();
+    await drawOnGraph(page, [975, 665], [1205, 770]);
+    const created = sample(await save());
+    assert.match(created, /^requirement Requirement1 \{\s+id: Requirement1\s+text: "New requirement"\s+}$/m);
+    assert.match(created, /^%% graph-layout requirement:Requirement1 /m);
+
+    const selectRequirement = async (source: string) => {
+      const box = (await positionedBoxes(canvas, source)).get('requirement:Requirement1')!;
+      await page.mouse.click(box.x + box.width! / 2, box.y + box.height! - 8);
+    };
+    await selectRequirement(created);
+    await canvas.getByTestId('color-top-pick-#e03131').click();
+    const exported = await save();
+    const styled = sample(exported);
+    assert.match(styled, /^style Requirement1 stroke:#e03131,color:#e03131$/m);
+    assert.equal(exported, original.replace(initial, styled));
+    await reopen(exported);
+    await selectRequirement(styled);
+    assert.match((await canvas.getByTestId('color-top-pick-#e03131').getAttribute('class')) ?? '', /\bactive\b/);
+    await page.keyboard.press('Delete');
+    assert.equal(await save(), original, 'deletion removes the new requirement and its owned styling');
+  });
+});
+
 test('C4 fields edit on canvas and survive source sync', { timeout: 20_000 }, async () => {
   const browser = await chromium.launch();
   try {
